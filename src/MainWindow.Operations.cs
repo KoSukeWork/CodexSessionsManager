@@ -30,6 +30,8 @@ public partial class MainWindow
         ? Rows.Where(r => r.IsMarked).Select(r => r.Chat).ToList()
         : Selected is { File: not null } chat ? [chat] : [];
     private CancellationTokenSource? operationStop;
+    private DeleteReview? deleteReview;
+    private bool preparingDelete;
     private bool closeAfterOperation;
     private bool indexAvailable;
 
@@ -128,16 +130,71 @@ public partial class MainWindow
         SetAction(RestoreIndex, HistoryAction.Index, "恢复索引");
         SetAction(ArchiveButton, HistoryAction.Archive, "归档");
         SetAction(UnarchiveButton, HistoryAction.Unarchive, "取消归档");
+        SetAction(DeleteButton, HistoryAction.Delete, "永久删除");
         string previewStatus = Multi && !showChosen && PreviewRow is { } row
             ? row.IsMarked ? "当前会话已勾选。" : "当前会话未勾选。"
             : "";
         OperationHint.Text = !indexAvailable ? "请按 F5 重新读取索引。" :
-            previewStatus + "关联子任务可能一同归档或恢复。";
+            previewStatus + (DeleteButton.Visibility == Visibility.Visible
+                ? "永久删除会影响关联子任务，无法撤销。" : "关联子任务可能一同归档或恢复。");
     }
 
     private async void RepairClick(object sender, RoutedEventArgs args) => await Perform(HistoryAction.Index, "恢复索引");
     private async void ArchiveClick(object sender, RoutedEventArgs args) => await Perform(HistoryAction.Archive, "归档");
     private async void UnarchiveClick(object sender, RoutedEventArgs args) => await Perform(HistoryAction.Unarchive, "取消归档");
+
+    private async void DeleteClick(object sender, RoutedEventArgs args)
+    {
+        if (Archived.IsChecked != true || !indexAvailable || refreshing || operationStop != null ||
+            preparingDelete || deleteReview != null) return;
+        var selection = Targets();
+        if (selection.Count == 0) return;
+        preparingDelete = true;
+        Workspace.IsEnabled = false;
+        AcceptDelete.IsChecked = false;
+        AcceptDelete.Visibility = ConfirmDelete.Visibility = DeleteWarning.Visibility = Visibility.Collapsed;
+        DeleteHeading.Text = "正在核对归档会话…";
+        DeleteSummary.Text = "检查主索引、归档文件和关联子任务";
+        DeleteOverlay.Visibility = Visibility.Visible;
+        CancelDelete.Focus();
+        try
+        {
+            var prepared = await Task.Run(() => DeleteReview.Prepare(root, selection));
+            if (!IsLoaded || !DeleteOverlay.IsVisible) return;
+            deleteReview = prepared;
+            DeleteList.ItemsSource = prepared.Entries;
+            DeleteList.ScrollIntoView(prepared.Entries[0]);
+            DeleteHeading.Text = $"永久删除 {prepared.Targets.Count} 条归档会话？";
+            DeleteSummary.Text = $"已选 {prepared.Targets.Count} 条会话  ·  检测到 {prepared.ChildCount} 条关联子任务";
+            ConfirmDelete.Content = $"永久删除 {prepared.Targets.Count} 条";
+            AcceptDelete.Visibility = ConfirmDelete.Visibility = DeleteWarning.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            DeleteHeading.Text = "无法核对删除范围";
+            DeleteSummary.Text = ex.Message + "\n没有删除任何会话。";
+        }
+        finally { preparingDelete = false; }
+    }
+
+    private void CloseDeleteReview()
+    {
+        DeleteOverlay.Visibility = Visibility.Collapsed;
+        DeleteList.ItemsSource = null;
+        deleteReview = null;
+        AcceptDelete.IsChecked = false;
+        Workspace.IsEnabled = true;
+        DeleteButton.Focus();
+    }
+
+    private void CancelDeleteClick(object sender, RoutedEventArgs args) => CloseDeleteReview();
+
+    private async void ConfirmDeleteClick(object sender, RoutedEventArgs args)
+    {
+        if (deleteReview is not { } confirmed || !DeleteOverlay.IsVisible || AcceptDelete.IsChecked != true) return;
+        CloseDeleteReview();
+        await Perform(HistoryAction.Delete, "永久删除", confirmed);
+    }
 
     private void StopOperation(object sender, RoutedEventArgs args)
     {
@@ -156,10 +213,11 @@ public partial class MainWindow
 
     private void DismissResult(object sender, RoutedEventArgs args) => OperationNotice.Visibility = Visibility.Collapsed;
 
-    private async Task Perform(HistoryAction action, string label)
+    private async Task Perform(HistoryAction action, string label, DeleteReview? review = null)
     {
-        if (!indexAvailable || operationStop != null || refreshing) return;
-        var targets = Targets().Where(c => HistoryOperations.AppliesTo(c, action)).ToList();
+        if (!indexAvailable || operationStop != null || refreshing || preparingDelete || deleteReview != null) return;
+        if (action == HistoryAction.Delete && (review == null || Archived.IsChecked != true)) return;
+        var targets = review?.Targets ?? Targets().Where(c => HistoryOperations.AppliesTo(c, action)).ToList();
         if (targets.Count == 0) return;
         using var stop = new CancellationTokenSource();
         operationStop = stop;
@@ -179,10 +237,17 @@ public partial class MainWindow
         });
         try
         {
-            var result = await Task.Run(() => HistoryOperations.RunAsync(root, targets, action, progress, stop.Token));
+            var result = await Task.Run(() => HistoryOperations.RunAsync(root, targets, action, progress, stop.Token, review));
             var parts = new List<string> { $"{label}成功 {result.Succeeded} 条" };
             if (result.Errors.Count > 0) parts.Add($"失败 {result.Errors.Count} 条");
             if (result.Skipped > 0) parts.Add($"未处理 {result.Skipped} 条");
+            var completed = targets.Take(targets.Count - result.Skipped)
+                .Where(item => !result.Errors.ContainsKey(item.Id)).Select(item => item.Id).ToHashSet();
+            if (review != null && result.Succeeded > 0)
+            {
+                int cached = result.Inventory.Chats.Count(c => c.Section == ChatSection.IndexOnly && completed.Contains(c.Id));
+                if (cached > 0) parts.Add($"{cached} 条仍有旧索引或缓存，见「仅索引」");
+            }
             OperationStatus.Text = string.Join("  ·  ", parts);
             if (result.Errors.Count > 0)
             {
@@ -192,8 +257,6 @@ public partial class MainWindow
             }
             if (Multi)
             {
-                var completed = targets.Take(targets.Count - result.Skipped)
-                    .Where(item => !result.Errors.ContainsKey(item.Id)).Select(item => item.Id).ToHashSet();
                 foreach (var row in Rows)
                     if (completed.Contains(row.Chat.Id)) row.IsMarked = false;
             }

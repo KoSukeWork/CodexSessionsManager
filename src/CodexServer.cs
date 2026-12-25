@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace CodexHistory;
 
-public enum HistoryAction { Index, Archive, Unarchive }
+public enum HistoryAction { Index, Archive, Unarchive, Delete }
 
 // A single local app-server handles one batch, with at most one request in flight.
 internal sealed class CodexServer : IAsyncDisposable
@@ -94,6 +94,9 @@ internal sealed class CodexServer : IAsyncDisposable
             case HistoryAction.Unarchive:
                 await RequestAsync("thread/unarchive", new { threadId });
                 break;
+            case HistoryAction.Delete:
+                await RequestAsync("thread/delete", new { threadId });
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(action));
         }
@@ -128,7 +131,10 @@ internal sealed class CodexServer : IAsyncDisposable
             if (data.TryGetProperty("error", out var error))
             {
                 var reason = error.StringValue("message");
-                if (reason.Contains("writer", StringComparison.OrdinalIgnoreCase) ||
+                if (method == "thread/delete" && error.TryGetProperty("code", out var code) &&
+                    code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var numberCode) && numberCode == -32601)
+                    reason = "当前 Codex 版本不支持永久删除，请更新桌面版后重试。";
+                else if (reason.Contains("writer", StringComparison.OrdinalIgnoreCase) ||
                     reason.Contains("locked", StringComparison.OrdinalIgnoreCase))
                     reason = "会话正在被使用，请等任务结束或关闭占用它的窗口后重试。";
                 throw new CodexRequestException(reason.Length > 0 ? reason : "Codex 未接受本次操作。");

@@ -469,6 +469,15 @@ public partial class MainWindow : Window
 
     private async void HandleKey(object sender, KeyEventArgs args)
     {
+        if (DeleteOverlay.IsVisible)
+        {
+            if (args.Key == Key.Escape)
+            {
+                CloseDeleteReview();
+                args.Handled = true;
+            }
+            return;
+        }
         if (operationStop != null) return;
         if (args.Key == Key.F5) await RefreshHistory();
         else if (args.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control)

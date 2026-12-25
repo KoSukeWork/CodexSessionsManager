@@ -11,6 +11,7 @@ public static class HistoryOperations
         HistoryAction.Index => !chat.Indexed,
         HistoryAction.Archive => !chat.Archived,
         HistoryAction.Unarchive => chat.Archived,
+        HistoryAction.Delete => chat.Section == ChatSection.Archived,
         _ => false
     };
 
@@ -18,8 +19,11 @@ public static class HistoryOperations
         (action == HistoryAction.Index || chat.Archived == (action == HistoryAction.Archive));
 
     public static async Task<OperationResult> RunAsync(string root, IReadOnlyList<Chat> selection, HistoryAction action,
-        IProgress<int> progress, CancellationToken stop)
+        IProgress<int> progress, CancellationToken stop, DeleteReview? review = null)
     {
+        bool deleting = action == HistoryAction.Delete;
+        if (deleting && (review == null || !selection.SequenceEqual(review.Targets)))
+            throw new InvalidOperationException("请先核对要永久删除的归档会话。");
         var requests = selection.Where(c => AppliesTo(c, action)).DistinctBy(c => c.Id).ToList();
         if (requests.Count == 0) throw new ArgumentException("请选择可处理的会话。");
         var before = HistoryStore.Scan(root);
@@ -37,6 +41,19 @@ public static class HistoryOperations
                 {
                     if (!current.TryGetValue(item.Id, out var chat) || chat.File == null)
                         errors[item.Id] = "本地文件不存在，请刷新列表。";
+                    else if (deleting)
+                    {
+                        try { review!.Validate(root, chat); }
+                        catch (Exception ex) when (ex is IOException or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException)
+                        {
+                            errors[item.Id] = ex.Message;
+                        }
+                        if (!errors.ContainsKey(item.Id))
+                        {
+                            if (stop.IsCancellationRequested) break;
+                            await server.RunAsync(item.Id, action);
+                        }
+                    }
                     else if (!ReachedTarget(chat, action))
                         await server.RunAsync(item.Id, action);
                 }
@@ -57,6 +74,12 @@ public static class HistoryOperations
         var observed = after.Chats.ToDictionary(c => c.Id);
         foreach (var item in requests.Take(processed))
         {
+            if (deleting)
+            {
+                if (!review!.Removed(item.Id, observed))
+                    errors.TryAdd(item.Id, "仍检测到主索引或归档文件，可能只删除了部分记录，请刷新后核对。");
+                continue;
+            }
             if (observed.TryGetValue(item.Id, out var chat) && ReachedTarget(chat, action)
                 && (action == HistoryAction.Index || InExpectedFolder(root, chat)))
                 errors.Remove(item.Id);

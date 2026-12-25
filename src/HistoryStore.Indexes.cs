@@ -16,6 +16,9 @@ public static partial class HistoryStore
             .Where(f => Regex.IsMatch(f.Name, @"^state_\d+\.sqlite$"))
             .OrderByDescending(f => f.LastWriteTimeUtc).Select(f => f.FullName);
 
+    internal static IEnumerable<string> MainStateFiles(string root) => StateFiles(
+        Environment.GetEnvironmentVariable("CODEX_SQLITE_HOME") is { Length: > 0 } location ? location : root);
+
     // A directory cache can retain a title after a session disappears. Only the
     // current state database determines whether a local rollout is indexed.
     private static Dictionary<Guid, Metadata> ReadIndexes(string root, ProjectCatalog projects,
@@ -23,13 +26,11 @@ public static partial class HistoryStore
     {
         var merged = new Dictionary<Guid, Metadata>();
         mainFailed = false;
-        string stateDir = Environment.GetEnvironmentVariable("CODEX_SQLITE_HOME") is { Length: > 0 } location
-            ? location : root;
         string sqlite = Path.Combine(root, "sqlite");
         var sources = new List<Database>();
         try
         {
-            foreach (var file in StateFiles(stateDir))
+            foreach (var file in MainStateFiles(root))
             {
                 bool main = sources.Count == 0;
                 sources.Add(new(file, (main ? "主索引" : "旧版索引") + " · " + Path.GetFileName(file), Main: main));

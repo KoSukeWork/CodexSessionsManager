@@ -88,6 +88,9 @@ internal static class Themes
         Brush("UserCard",    "#F0F5FC", "#232C3B");
         Brush("Label",       "#2055AD", "#A6C6FF");
         Brush("Warning",     "#91510C", "#F5C581");
+        Brush("Danger",      "#AB2230", "#FFA6AB");
+        Brush("DangerFill",  "#B42332", "#B82D3B");
+        Brush("DangerTint",  "#FFF0F1", "#40252A");
         Brush("Mark",        "#77A5FA", "#5185D6");
         Brush("ScrollThumb", "#BBC3D0", "#474F5C");
         Brush("ScrollHover", "#8B98AE", "#738199");

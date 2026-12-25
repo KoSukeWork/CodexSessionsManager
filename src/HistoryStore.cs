@@ -59,7 +59,7 @@ public static partial class HistoryStore
         return WhiteSpace.Replace(shortText, " ").Trim();
     }
 
-    private static string CleanDirectory(string path) =>
+    internal static string CleanDirectory(string path) =>
         path.StartsWith(@"\\?\UNC\") ? @"\\" + path[8..] :
         path.StartsWith(@"\\?\") ? path[4..] : path;
 
