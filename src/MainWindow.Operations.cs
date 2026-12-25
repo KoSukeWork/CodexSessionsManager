@@ -28,16 +28,17 @@ public partial class MainWindow
     private IEnumerable<ChatRow> Rows => ChatList.Items.Cast<ChatRow>();
     private List<Chat> Targets() => Multi
         ? Rows.Where(r => r.IsMarked).Select(r => r.Chat).ToList()
-        : Selected is { File: not null } chat ? [chat] : [];
+        : Selected is { } chat ? [chat] : [];
     private CancellationTokenSource? operationStop;
     private DeleteReview? deleteReview;
+    private IndexCleanupReview? cleanupReview;
     private bool preparingDelete;
     private bool closeAfterOperation;
     private bool indexAvailable;
 
     private void ToggleMulti(object sender, RoutedEventArgs args)
     {
-        if (operationStop != null || IndexOnly.IsChecked == true) return;
+        if (operationStop != null) return;
         Multi = !Multi;
         showChosen = false;
         MarkAll(false);
@@ -98,15 +99,15 @@ public partial class MainWindow
         int count = chosen.Count;
         if (!ReferenceEquals(Detail.DataContext, Selected)) ReadSelectedChat();
         if (count == 0 || Selected == null) showChosen = false;
-        SelectionTools.Visibility = MarkPreview.Visibility = Multi ? Visibility.Visible : Visibility.Collapsed;
+        SelectionTools.Visibility = MarkPreview.Visibility = MarkIndex.Visibility = Multi ? Visibility.Visible : Visibility.Collapsed;
         OpenInCodex.Visibility = Multi ? Visibility.Collapsed : Visibility.Visible;
         BatchPanel.Visibility = Multi && (Selected == null || showChosen) ? Visibility.Visible : Visibility.Collapsed;
         BackToChat.Visibility = showChosen ? Visibility.Visible : Visibility.Collapsed;
         Detail.Visibility = Selected?.File != null && !showChosen ? Visibility.Visible : Visibility.Collapsed;
-        IndexPanel.Visibility = Selected is { File: null } ? Visibility.Visible : Visibility.Collapsed;
+        IndexPanel.Visibility = Selected is { File: null } && !showChosen ? Visibility.Visible : Visibility.Collapsed;
         Welcome.Visibility = !Multi && Selected == null ? Visibility.Visible : Visibility.Collapsed;
         MultiButton.Content = Multi ? "完成" : "多选";
-        MultiButton.Visibility = IndexOnly.IsChecked == true ? Visibility.Collapsed : Visibility.Visible;
+        MultiButton.ToolTip = inIndexOnly ? "批量清理旧索引和目录缓存" : "批量恢复索引、归档或取消归档";
         MultiButton.IsEnabled = Multi || ChatList.Items.Count > 0;
         ClearChoices.IsEnabled = count > 0;
         ChooseAll.Content = $"全选 {ChatList.Items.Count} 条";
@@ -115,8 +116,9 @@ public partial class MainWindow
         ViewChoices.IsEnabled = count > 0 && Selected != null;
         ViewChoices.ToolTip = showChosen ? "返回会话" : "查看已选清单";
         ChosenChats.ItemsSource = Multi ? chosen : null;
-        BatchHeading.Text = count == 0 ? "先看内容，再勾选会话" : $"已选 {count} 条会话";
-        BatchDescription.Text = count == 0 ? "点左侧标题阅读对话，勾选复选框加入批量操作。" :
+        BatchHeading.Text = count == 0 ? "先看内容，再勾选记录" : $"已选 {count} 条记录";
+        BatchDescription.Text = count == 0 ? inIndexOnly ? "点左侧标题核对摘要和来源，再勾选要清理的记录。" :
+            "点左侧标题阅读对话，勾选复选框加入批量操作。" :
             "点击标题查看内容，点 × 移出清单。搜索后只保留匹配的勾选。";
         Actions.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         Actions.IsEnabled = indexAvailable && !refreshing && operationStop == null;
@@ -131,10 +133,15 @@ public partial class MainWindow
         SetAction(ArchiveButton, HistoryAction.Archive, "归档");
         SetAction(UnarchiveButton, HistoryAction.Unarchive, "取消归档");
         SetAction(DeleteButton, HistoryAction.Delete, "永久删除");
+        int cleanable = inIndexOnly ? chosen.Count(c => c.CanCleanIndex) : 0;
+        CleanupButton.Visibility = cleanable > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CleanupButton.Content = Multi ? $"清理索引 {cleanable}" : "清理索引";
         string previewStatus = Multi && !showChosen && PreviewRow is { } row
             ? row.IsMarked ? "当前会话已勾选。" : "当前会话未勾选。"
             : "";
         OperationHint.Text = !indexAvailable ? "请按 F5 重新读取索引。" :
+            inIndexOnly ? previewStatus + (cleanable == 0 ? "受保护的索引只能查看。" :
+                count > cleanable ? $"跳过 {count - cleanable} 条受保护记录。清理不备份。" : "仅清理本地旧索引和缓存，不备份。") :
             previewStatus + (DeleteButton.Visibility == Visibility.Visible
                 ? "永久删除会影响关联子任务，无法撤销。" : "关联子任务可能一同归档或恢复。");
     }
@@ -145,34 +152,52 @@ public partial class MainWindow
 
     private async void DeleteClick(object sender, RoutedEventArgs args)
     {
-        if (Archived.IsChecked != true || !indexAvailable || refreshing || operationStop != null ||
-            preparingDelete || deleteReview != null) return;
-        var selection = Targets();
+        bool cleanup = sender == CleanupButton;
+        if (cleanup ? !inIndexOnly : Archived.IsChecked != true) return;
+        if (!indexAvailable || refreshing || operationStop != null || preparingDelete || DeleteOverlay.IsVisible) return;
+        var chosen = Targets();
+        var selection = cleanup ? chosen.Where(c => c.CanCleanIndex).ToList() : chosen;
         if (selection.Count == 0) return;
         preparingDelete = true;
         Workspace.IsEnabled = false;
         AcceptDelete.IsChecked = false;
         AcceptDelete.Visibility = ConfirmDelete.Visibility = DeleteWarning.Visibility = Visibility.Collapsed;
-        DeleteHeading.Text = "正在核对归档会话…";
-        DeleteSummary.Text = "检查主索引、归档文件和关联子任务";
+        DeleteHeading.Text = cleanup ? "正在核对本地记录…" : "正在核对归档会话…";
+        DeleteSummary.Text = cleanup ? "检查正文文件、主索引和缓存来源" : "检查主索引、归档文件和关联子任务";
         DeleteOverlay.Visibility = Visibility.Visible;
         CancelDelete.Focus();
         try
         {
-            var prepared = await Task.Run(() => DeleteReview.Prepare(root, selection));
-            if (!IsLoaded || !DeleteOverlay.IsVisible) return;
-            deleteReview = prepared;
-            DeleteList.ItemsSource = prepared.Entries;
-            DeleteList.ScrollIntoView(prepared.Entries[0]);
-            DeleteHeading.Text = $"永久删除 {prepared.Targets.Count} 条归档会话？";
-            DeleteSummary.Text = $"已选 {prepared.Targets.Count} 条会话  ·  检测到 {prepared.ChildCount} 条关联子任务";
-            ConfirmDelete.Content = $"永久删除 {prepared.Targets.Count} 条";
+            if (cleanup)
+            {
+                var prepared = await Task.Run(() => IndexCleanupReview.Prepare(root, selection));
+                if (!IsLoaded || !DeleteOverlay.IsVisible) return;
+                cleanupReview = prepared;
+                DeleteList.ItemsSource = prepared.Entries;
+                DeleteHeading.Text = $"清理 {selection.Count} 条会话的本地索引？";
+                DeleteWarning.Text = "将移除本地旧索引和缓存中的标题、摘录等信息。不创建备份，无法撤销。\n正文和云端聊天会保留。缓存可能再次同步。";
+                DeleteSummary.Text = $"涉及 {prepared.RowCount} 条本地记录" +
+                    (selection.Count < chosen.Count ? $"  ·  跳过 {chosen.Count - selection.Count} 条受保护记录" : "");
+                ConfirmDelete.Content = $"清理 {selection.Count} 条";
+            }
+            else
+            {
+                var prepared = await Task.Run(() => DeleteReview.Prepare(root, selection));
+                if (!IsLoaded || !DeleteOverlay.IsVisible) return;
+                deleteReview = prepared;
+                DeleteList.ItemsSource = prepared.Entries;
+                DeleteHeading.Text = $"永久删除 {prepared.Targets.Count} 条归档会话？";
+                DeleteWarning.Text = "Codex 会一并删除关联子任务，且可能影响关联的侧边聊天。删除后无法恢复。";
+                DeleteSummary.Text = $"已选 {prepared.Targets.Count} 条会话  ·  检测到 {prepared.ChildCount} 条关联子任务";
+                ConfirmDelete.Content = $"永久删除 {prepared.Targets.Count} 条";
+            }
+            DeleteList.ScrollIntoView(DeleteList.Items[0]);
             AcceptDelete.Visibility = ConfirmDelete.Visibility = DeleteWarning.Visibility = Visibility.Visible;
         }
         catch (Exception ex)
         {
-            DeleteHeading.Text = "无法核对删除范围";
-            DeleteSummary.Text = ex.Message + "\n没有删除任何会话。";
+            DeleteHeading.Text = cleanup ? "无法核对清理范围" : "无法核对删除范围";
+            DeleteSummary.Text = ex.Message + "\n未更改任何记录。";
         }
         finally { preparingDelete = false; }
     }
@@ -182,18 +207,23 @@ public partial class MainWindow
         DeleteOverlay.Visibility = Visibility.Collapsed;
         DeleteList.ItemsSource = null;
         deleteReview = null;
+        cleanupReview = null;
         AcceptDelete.IsChecked = false;
         Workspace.IsEnabled = true;
-        DeleteButton.Focus();
+        (inIndexOnly ? CleanupButton : DeleteButton).Focus();
     }
 
     private void CancelDeleteClick(object sender, RoutedEventArgs args) => CloseDeleteReview();
 
     private async void ConfirmDeleteClick(object sender, RoutedEventArgs args)
     {
-        if (deleteReview is not { } confirmed || !DeleteOverlay.IsVisible || AcceptDelete.IsChecked != true) return;
+        if (!DeleteOverlay.IsVisible || AcceptDelete.IsChecked != true) return;
+        var clean = cleanupReview;
+        var confirmed = deleteReview;
         CloseDeleteReview();
-        await Perform(HistoryAction.Delete, "永久删除", confirmed);
+        if (clean != null && inIndexOnly) await RunBatch("清理索引", clean.Targets,
+            (progress, stop) => Task.FromResult(clean.Run(progress, stop)));
+        else if (confirmed != null) await Perform(HistoryAction.Delete, "永久删除", confirmed);
     }
 
     private void StopOperation(object sender, RoutedEventArgs args)
@@ -213,15 +243,21 @@ public partial class MainWindow
 
     private void DismissResult(object sender, RoutedEventArgs args) => OperationNotice.Visibility = Visibility.Collapsed;
 
-    private async Task Perform(HistoryAction action, string label, DeleteReview? review = null)
+    private Task Perform(HistoryAction action, string label, DeleteReview? review = null)
     {
-        if (!indexAvailable || operationStop != null || refreshing || preparingDelete || deleteReview != null) return;
-        if (action == HistoryAction.Delete && (review == null || Archived.IsChecked != true)) return;
+        if (action == HistoryAction.Delete && (review == null || Archived.IsChecked != true)) return Task.CompletedTask;
         var targets = review?.Targets ?? Targets().Where(c => HistoryOperations.AppliesTo(c, action)).ToList();
-        if (targets.Count == 0) return;
+        return RunBatch(label, targets, (progress, stop) =>
+            HistoryOperations.RunAsync(root, targets, action, progress, stop, review), review != null);
+    }
+
+    private async Task RunBatch(string label, IReadOnlyList<Chat> targets,
+        Func<IProgress<int>, CancellationToken, Task<OperationResult>> run, bool reportCache = false)
+    {
+        if (targets.Count == 0 || !indexAvailable || operationStop != null || refreshing || preparingDelete || DeleteOverlay.IsVisible) return;
         using var stop = new CancellationTokenSource();
         operationStop = stop;
-        SidebarPanel.IsEnabled = Actions.IsEnabled = BatchPanel.IsEnabled = OpenInCodex.IsEnabled = MarkPreview.IsEnabled = false;
+        SidebarPanel.IsEnabled = Actions.IsEnabled = BatchPanel.IsEnabled = OpenInCodex.IsEnabled = MarkPreview.IsEnabled = MarkIndex.IsEnabled = false;
         StopBatch.IsEnabled = true;
         OperationNotice.Visibility = StopBatch.Visibility = OperationProgress.Visibility = Visibility.Visible;
         DismissNotice.Visibility = OperationErrors.Visibility = Visibility.Collapsed;
@@ -237,13 +273,13 @@ public partial class MainWindow
         });
         try
         {
-            var result = await Task.Run(() => HistoryOperations.RunAsync(root, targets, action, progress, stop.Token, review));
+            var result = await Task.Run(() => run(progress, stop.Token));
             var parts = new List<string> { $"{label}成功 {result.Succeeded} 条" };
             if (result.Errors.Count > 0) parts.Add($"失败 {result.Errors.Count} 条");
             if (result.Skipped > 0) parts.Add($"未处理 {result.Skipped} 条");
             var completed = targets.Take(targets.Count - result.Skipped)
                 .Where(item => !result.Errors.ContainsKey(item.Id)).Select(item => item.Id).ToHashSet();
-            if (review != null && result.Succeeded > 0)
+            if (reportCache && result.Succeeded > 0)
             {
                 int cached = result.Inventory.Chats.Count(c => c.Section == ChatSection.IndexOnly && completed.Contains(c.Id));
                 if (cached > 0) parts.Add($"{cached} 条仍有旧索引或缓存，见「仅索引」");
@@ -272,7 +308,7 @@ public partial class MainWindow
         finally
         {
             operationStop = null;
-            SidebarPanel.IsEnabled = BatchPanel.IsEnabled = OpenInCodex.IsEnabled = MarkPreview.IsEnabled = true;
+            SidebarPanel.IsEnabled = BatchPanel.IsEnabled = OpenInCodex.IsEnabled = MarkPreview.IsEnabled = MarkIndex.IsEnabled = true;
             StopBatch.Visibility = OperationProgress.Visibility = Visibility.Collapsed;
             DismissNotice.Visibility = Visibility.Visible;
             UpdateSelection();

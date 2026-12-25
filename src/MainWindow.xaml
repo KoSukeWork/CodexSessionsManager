@@ -319,7 +319,7 @@
                                 </StackPanel>
                             </RadioButton>
                             <RadioButton x:Name="IndexOnly" Grid.Column="4" Padding="2,6" Checked="TabChanged"
-                                         AutomationProperties.Name="仅索引" ToolTip="索引或桌面目录中有记录，本机未找到正文文件。仅供查看。">
+                                         AutomationProperties.Name="仅索引" ToolTip="本机未找到正文。可清理旧版索引和本地目录缓存，主索引受保护。">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="仅索引"/>
                                     <TextBlock x:Name="IndexOnlyCount" Margin="4,0,0,0" FontSize="12" VerticalAlignment="Center"/>
@@ -496,6 +496,9 @@
                     <Button x:Name="DeleteButton" Click="DeleteClick" Content="永久删除" Padding="12,8" FontSize="13" Margin="8,0,0,0"
                             Foreground="{DynamicResource Danger}" Background="{DynamicResource DangerTint}" Visibility="Collapsed"
                             ToolTip="查看将永久删除的归档会话和关联子任务，需要再次确认"/>
+                    <Button x:Name="CleanupButton" Click="DeleteClick" Content="清理索引" Padding="12,8" FontSize="13" Margin="8,0,0,0"
+                            Foreground="{DynamicResource Danger}" Background="{DynamicResource DangerTint}" Visibility="Collapsed"
+                            ToolTip="仅清理本机旧版索引和目录缓存，不创建备份，操作前需确认"/>
                 </StackPanel>
                 <TextBlock x:Name="OperationHint" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12"
                            Foreground="{DynamicResource Muted}" Margin="0,0,6,0"/>
@@ -515,8 +518,13 @@
                     <DockPanel>
                         <Button x:Name="IndexCopy" DockPanel.Dock="Right" Content="复制 ID" Click="CopyIndexId" FontSize="13"
                                 VerticalAlignment="Center" Padding="12,7" Margin="16,0,0,0" ToolTip="复制会话 ID"/>
+                        <CheckBox x:Name="MarkIndex" DockPanel.Dock="Right" Visibility="Collapsed"
+                                  DataContext="{Binding SelectedItem, ElementName=ChatList}" Content="勾选这条"
+                                  IsChecked="{Binding IsMarked, Mode=TwoWay, NotifyOnSourceUpdated=True}" SourceUpdated="MarkChanged"
+                                  VerticalAlignment="Center" VerticalContentAlignment="Center" Margin="12,0,0,0"
+                                  Foreground="{DynamicResource Accent}" FontWeight="SemiBold" Cursor="Hand"/>
                         <StackPanel>
-                            <TextBlock Text="仅索引  ·  只读" FontSize="12" Foreground="{DynamicResource Label}" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="IndexMode" Text="仅索引" FontSize="12" Foreground="{DynamicResource Label}" FontWeight="SemiBold"/>
                             <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"
                                        FontSize="19" FontWeight="SemiBold" Margin="0,5,0,0"/>
                         </StackPanel>
@@ -716,8 +724,7 @@
                                Foreground="{DynamicResource Danger}"/>
                     <TextBlock x:Name="DeleteHeading" Text="永久删除归档会话？" FontSize="19" FontWeight="SemiBold"/>
                 </DockPanel>
-                <TextBlock x:Name="DeleteWarning" Margin="0,12,0,0" Foreground="{DynamicResource Body}" TextWrapping="Wrap"
-                           Text="Codex 会一并删除关联子任务，且可能影响关联的侧边聊天。删除后无法恢复。"/>
+                <TextBlock x:Name="DeleteWarning" Margin="0,12,0,0" Foreground="{DynamicResource Body}" TextWrapping="Wrap"/>
                 <TextBlock x:Name="DeleteSummary" Margin="0,16,0,8" FontWeight="SemiBold" FontSize="13"
                            Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
             </StackPanel>
@@ -739,7 +746,7 @@
                             <StackPanel>
                                 <TextBlock x:Name="Name" Text="{Binding Title}" TextTrimming="CharacterEllipsis"
                                            ToolTip="{Binding Title}" FontWeight="SemiBold"/>
-                                <TextBlock Text="{Binding Detail}" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource Muted}"
+                                <TextBlock Text="{Binding Detail}" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"
                                            TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
                             </StackPanel>
                         </Border>

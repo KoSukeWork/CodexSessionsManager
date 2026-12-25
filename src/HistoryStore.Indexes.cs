@@ -9,7 +9,7 @@ public static partial class HistoryStore
     private sealed record Metadata(string Title, string Directory, string Provider, DateTime Updated,
         bool Archived, bool IsAgent, string ProjectId, bool InMainIndex, IndexInfo Info);
 
-    private sealed record Database(string Path, string Label, bool Main = false, bool Desktop = false);
+    private sealed record Database(string Path, string Label, bool Main = false, bool Desktop = false, bool Auxiliary = false);
 
     private static IEnumerable<string> StateFiles(string directory) =>
         new DirectoryInfo(directory).EnumerateFiles("state_*.sqlite")
@@ -42,18 +42,18 @@ public static partial class HistoryStore
             notices.Add("主索引目录不可用，请按 F5 重试");
         }
 
-        sources.Add(new(Path.Combine(sqlite, "codex.db"), "桌面版目录 · sqlite/codex.db", Desktop: true));
+        sources.Add(new(Path.Combine(sqlite, "codex.db"), "桌面版目录 · sqlite/codex.db", Desktop: true, Auxiliary: true));
         try
         {
             if (Directory.Exists(sqlite))
                 foreach (var file in StateFiles(sqlite))
-                    sources.Add(new(file, "旧版索引 · sqlite/" + Path.GetFileName(file)));
+                    sources.Add(new(file, "旧版索引 · sqlite/" + Path.GetFileName(file), Auxiliary: true));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             notices.Add("旧版索引目录暂时不可用");
         }
-        sources.Add(new(Path.Combine(sqlite, "codex-dev.db"), "开发版目录 · sqlite/codex-dev.db", Desktop: true));
+        sources.Add(new(Path.Combine(sqlite, "codex-dev.db"), "开发版目录 · sqlite/codex-dev.db", Desktop: true, Auxiliary: true));
 
         foreach (var source in sources.DistinctBy(s => Path.GetFullPath(s.Path), StringComparer.OrdinalIgnoreCase))
         {
@@ -78,6 +78,10 @@ public static partial class HistoryStore
                             Prefer(first.Info.Excerpt, item.Info.Excerpt),
                             Prefer(first.Info.RecordedPath, item.Info.RecordedPath),
                             first.Info.ChatGpt || item.Info.ChatGpt)
+                        {
+                            CleanupLocations = first.Info.CleanupLocations is { } a && item.Info.CleanupLocations is { } b
+                                ? [.. a, .. b] : null
+                        }
                     };
                 }
             }
@@ -150,7 +154,17 @@ public static partial class HistoryStore
             bool chatGpt = sourceKind.Equals("chatgpt", StringComparison.OrdinalIgnoreCase);
             string excerpt = Prefer(rows.GetString(10), rows.GetString(11)).Trim();
             if (excerpt.Length > 2000) excerpt = excerpt[..2000] + "…";
-            var info = new IndexInfo((chatGpt ? "ChatGPT · " : "") + source.Label, excerpt, rows.GetString(9), chatGpt);
+            if (result.TryGetValue(id, out var duplicate))
+            {
+                // Two different hosts may have entries with the same conversation ID.
+                result[id] = duplicate with { Info = duplicate.Info with { CleanupLocations = null } };
+                continue;
+            }
+            var info = new IndexInfo((chatGpt ? "ChatGPT · " : "") + source.Label, excerpt, rows.GetString(9), chatGpt)
+            {
+                CleanupLocations = source.Auxiliary
+                    ? [new(Path.GetFullPath(source.Path), source.Desktop, rows.GetString(0), rows.GetString(9))] : null
+            };
             result.TryAdd(id, new(Prefer(rows.GetString(1), rows.GetString(2)), rows.GetString(3),
                 rows.GetString(4), IndexTime(rows.GetDouble(5)), rows.GetBoolean(6),
                 sourceKind.Contains("subagent", StringComparison.OrdinalIgnoreCase),

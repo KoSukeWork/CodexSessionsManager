@@ -6,7 +6,13 @@ namespace CodexHistory;
 
 public enum ChatSection { Active, Archived, Agents, Unindexed, IndexOnly }
 
-public sealed record IndexInfo(string Sources, string Excerpt, string RecordedPath, bool ChatGpt);
+internal sealed record IndexLocation(string File, bool Desktop, string Key, string RolloutPath);
+
+public sealed record IndexInfo(string Sources, string Excerpt, string RecordedPath, bool ChatGpt)
+{
+    // A null list denotes a protected source, including the current state database.
+    internal IndexLocation[]? CleanupLocations { get; init; }
+}
 
 public sealed record Chat(Guid Id, string? File, string Title, string Directory, string Provider,
                         DateTime Updated, bool Archived, bool IsAgent, bool Indexed, ProjectFolder Project,
@@ -22,6 +28,7 @@ public sealed record Chat(Guid Id, string? File, string Title, string Directory,
     };
 
     public string LocalLink => $"codex://threads/{Id:D}";
+    public bool CanCleanIndex => File == null && !Indexed && Info?.CleanupLocations is { Length: > 0 };
     public string UpdatedLabel => Updated == DateTime.MinValue ? "时间未知" : $"{Updated:yyyy-MM-dd HH:mm}";
     public string ArchiveLabel => Archived ? "已归档" : "";
     public string Folder => Path.GetFileName(Directory.TrimEnd('\\', '/')) is { Length: > 0 } name

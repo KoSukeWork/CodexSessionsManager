@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? currentRead;
     private bool refreshing;
     private bool rebuilding;
+    private bool inIndexOnly;
     private List<ProjectFolder> visibleGroups = [];
     private readonly Dictionary<string, bool> expandedFolders = new(StringComparer.OrdinalIgnoreCase);
     private string summary = "";
@@ -182,9 +183,13 @@ public partial class MainWindow : Window
                       Agents.IsChecked == true ? ChatSection.Agents :
                       Archived.IsChecked == true ? ChatSection.Archived : ChatSection.Active;
         bool only = section == ChatSection.IndexOnly;
-        if (only) Multi = false;
+        if (only != inIndexOnly)
+        {
+            Multi = showChosen = false;
+            inIndexOnly = only;
+        }
         WelcomeTitle.Text = only ? "仅索引记录" : "选择一条会话";
-        WelcomeHint.Text = only ? "选择左侧记录，查看来源和可用的摘要" : "在这里阅读原文，或在 Codex 中打开";
+        WelcomeHint.Text = only ? "点标题查看来源，多选可清理本地旧索引和缓存" : "在这里阅读原文，或在 Codex 中打开";
         Hint.Text = only ? "搜标题、项目、来源、摘要或 ID" : "搜项目、标题、目录、提供方或 ID";
         // Short numbers in a multiword project name should not match random parts of a session UUID.
         bool Matches(Chat c, string word) => c.Matches(word) || (words.Length == 1 || word.Length >= 4)
@@ -274,6 +279,7 @@ public partial class MainWindow : Window
     {
         if (chat.Info is not { } info) return;
         IndexPanel.DataContext = chat;
+        IndexMode.Text = chat.CanCleanIndex ? "仅索引  ·  可清理本地记录" : "仅索引  ·  受保护";
         IndexCopy.Content = "复制 ID";
         IndexExplanation.Text = info.ChatGpt
             ? "这是 ChatGPT 目录记录，本机未找到对应的会话文件。"
@@ -317,6 +323,12 @@ public partial class MainWindow : Window
         Find.Clear();
         var chat = Selected;
         Detail.DataContext = chat;
+        if (IndexPanel.DataContext != null && chat is not { File: null })
+        {
+            IndexPanel.DataContext = null;
+            IndexFields.ItemsSource = null;
+            IndexExcerpt.Clear();
+        }
         if (chat == null) return;
         if (chat.File == null)
         {
