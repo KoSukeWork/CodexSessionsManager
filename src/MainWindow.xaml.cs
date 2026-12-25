@@ -1,0 +1,452 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace CodexHistory;
+
+public partial class MainWindow : Window
+{
+    private Inventory inventory = new([], "");
+    private Reading? reading;
+    private CancellationTokenSource? currentRead;
+    private bool refreshing;
+    private bool rebuilding;
+    private List<ProjectFolder> visibleGroups = [];
+    private readonly Dictionary<string, bool> expandedFolders = new(StringComparer.OrdinalIgnoreCase);
+    private string summary = "";
+    private readonly string root;
+    private readonly string preferencePath;
+    private Appearance appearance;
+    private bool? dark;
+    private readonly DispatcherTimer resetStatus = new() { Interval = TimeSpan.FromSeconds(3) };
+    // The highlighted row controls the reader. Batch actions use the checkboxes only.
+    private ChatRow? PreviewRow => ChatList.SelectedItem as ChatRow;
+    private Chat? Selected => PreviewRow?.Chat;
+
+    public MainWindow() : this(HistoryStore.Home, Themes.PreferencePath) { }
+
+    public MainWindow(string root, string preferencePath)
+    {
+        this.root = root;
+        this.preferencePath = preferencePath;
+        appearance = Themes.Load(preferencePath);
+        InitializeComponent();
+        UpdateAppearance();
+        var selected = appearance switch
+        {
+            Appearance.Dark => DarkTheme,
+            Appearance.Light => LightTheme,
+            _ => SystemTheme
+        };
+        selected.IsChecked = true;
+        Closing += WaitForOperationOnClose;
+        SystemEvents.UserPreferenceChanged += SystemSettingChanged;
+        resetStatus.Tick += (_, _) => { resetStatus.Stop(); Status.Text = summary; };
+        Closed += (_, _) =>
+        {
+            SystemEvents.UserPreferenceChanged -= SystemSettingChanged;
+            currentRead?.Cancel();
+            resetStatus.Stop();
+        };
+    }
+
+    private void SystemSettingChanged(object sender, UserPreferenceChangedEventArgs args)
+    {
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (appearance == Appearance.System && IsLoaded) UpdateAppearance();
+        });
+    }
+
+    private void UpdateAppearance()
+    {
+        bool useDark = Themes.IsDark(appearance);
+        if (useDark == dark) return;
+        // Changing the Fluent theme rebuilds scroll content even when the list itself survives.
+        var positions = new[] { ChatList, Messages }
+            .Where(list => list.IsVisible)
+            .Select(list => list.Template.FindName("PART_ScrollViewer", list))
+            .OfType<ScrollViewer>()
+            .Where(view => view.VerticalOffset > 0)
+            .Select(view => (view, offset: view.VerticalOffset, atEnd: view.ScrollableHeight - view.VerticalOffset < 1))
+            .ToArray();
+        Themes.Apply(this, useDark);
+        dark = useDark;
+        if (positions.Length == 0) return;
+        Dispatcher.InvokeAsync(() =>
+        {
+            foreach (var (view, offset, atEnd) in positions)
+            {
+                if (atEnd) view.ScrollToEnd();
+                else view.ScrollToVerticalOffset(offset);
+            }
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void ChooseTheme(object sender, RoutedEventArgs args)
+    {
+        if (!IsLoaded) return;
+        appearance = sender == LightTheme ? Appearance.Light :
+                     sender == DarkTheme ? Appearance.Dark : Appearance.System;
+        UpdateAppearance();
+        try { Themes.Save(preferencePath, appearance); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            CountLabel.Text = "主题仅在本次生效";
+            CountLabel.ToolTip = "无法保存外观偏好，请检查本地应用数据目录的写入权限。";
+        }
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs args)
+    {
+        Query.Focus();
+        await RefreshHistory();
+    }
+
+    private async void RefreshClick(object sender, RoutedEventArgs args) => await RefreshHistory();
+
+    private async Task RefreshHistory()
+    {
+        if (refreshing || operationStop != null) return;
+        refreshing = true;
+        Refresh.IsEnabled = false;
+        Actions.IsEnabled = false;
+        CountLabel.Text = "正在读取本地记录…";
+        try
+        {
+            var scanned = await Task.Run(() => HistoryStore.Scan(root));
+            // A busy or unreadable database cannot establish that a previously indexed chat is missing.
+            indexAvailable = !scanned.IndexReadFailed;
+            var updated = scanned.IndexReadFailed && inventory.Chats.Count > 0 && !inventory.IndexReadFailed
+                ? inventory with { Notice = scanned.Notice }
+                : scanned;
+            ShowInventory(updated);
+        }
+        catch (Exception ex)
+        {
+            indexAvailable = false;
+            CountLabel.Text = "读取失败，按 F5 重试";
+            CountLabel.ToolTip = ex.Message;
+        }
+        finally
+        {
+            Refresh.IsEnabled = true;
+            refreshing = false;
+            Actions.IsEnabled = indexAvailable;
+        }
+    }
+
+    private void ShowInventory(Inventory updated)
+    {
+        inventory = updated;
+        UnindexedName.Text = inventory.IndexReadFailed ? "待核实" : "未索引";
+        UnindexedCount.Text = inventory.Chats.Count(c => c.Section == ChatSection.Unindexed).ToString();
+        Unindexed.ToolTip = inventory.IndexReadFailed ? "暂时无法核实本地文件的索引状态" : "仅显示当前 Codex 索引中没有的本地记录";
+        ApplyFilter();
+    }
+
+    private void TabChanged(object sender, RoutedEventArgs args)
+    {
+        if (IsLoaded) ApplyFilter();
+    }
+
+    private void ClearSearch(object sender, RoutedEventArgs args)
+    {
+        Query.Clear();
+        Query.Focus();
+    }
+
+    private void SearchChanged(object sender, TextChangedEventArgs args)
+    {
+        if (!IsLoaded) return;
+        Hint.Visibility = Query.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ClearQuery.Visibility = Query.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        var previewId = Selected?.Id;
+        var marked = Rows.Where(r => r.IsMarked).Select(r => r.Chat.Id).ToHashSet();
+        var words = Query.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var section = Unindexed.IsChecked == true ? ChatSection.Unindexed :
+                      Agents.IsChecked == true ? ChatSection.Agents :
+                      Archived.IsChecked == true ? ChatSection.Archived : ChatSection.Active;
+        // Short numbers in a multiword project name should not match random parts of a session UUID.
+        bool Matches(Chat c, string word) => c.Matches(word) || (words.Length == 1 || word.Length >= 4)
+            && c.Id.ToString().Contains(word, StringComparison.OrdinalIgnoreCase);
+        var matches = inventory.Chats.Where(c => c.Section == section
+            && words.All(word => Matches(c, word))).ToList();
+        bool grouped = ProjectView.IsChecked == true;
+        if (grouped) matches = matches.OrderBy(c => c.Project.Order).ToList();
+        var rows = matches.Select(c => new ChatRow(c, marked.Contains(c.Id))).ToList();
+        var previous = rows.FirstOrDefault(r => r.Chat.Id == previewId);
+        var view = new ListCollectionView(rows);
+        visibleGroups = grouped ? matches.Select(c => c.Project).Distinct().ToList() : [];
+        if (grouped)
+        {
+            for (int i = 0; i < visibleGroups.Count; i++)
+            {
+                var project = visibleGroups[i];
+                project.Expanded = words.Length > 0 || project == previous?.Chat.Project ||
+                    expandedFolders.GetValueOrDefault(project.Key, i < 3);
+            }
+            view.GroupDescriptions.Add(new PropertyGroupDescription("Chat.Project"));
+        }
+        UpdateGroupButton();
+        rebuilding = true;
+        try
+        {
+            ChatList.ItemsSource = view;
+            ChatList.SelectedItem = previous;
+        }
+        finally { rebuilding = false; }
+        UpdateSelection();
+        if (previous != null) ChatList.ScrollIntoView(previous);
+        else if (ChatList.Template.FindName("PART_ScrollViewer", ChatList) is ScrollViewer viewer) viewer.ScrollToTop();
+        EmptyList.Visibility = matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        string label = section switch
+        {
+            ChatSection.Unindexed => "条未索引记录",
+            ChatSection.Agents => "条子任务",
+            ChatSection.Archived => "条归档会话",
+            _ => "条会话"
+        };
+        EmptyList.Text = words.Length > 0 ? "此标签下没有匹配的记录" :
+            section == ChatSection.Unindexed ? "没有未索引的记录" : "此标签下暂无记录";
+        string count = grouped ? $"{visibleGroups.Count} 组  ·  {matches.Count} {label}" : $"{matches.Count} {label}";
+        CountLabel.Text = inventory.Notice.Length == 0 ? count : inventory.Notice;
+        CountLabel.ToolTip = $"{inventory.Notice}\n{root}".Trim();
+    }
+
+    private void SetExpanded(ProjectFolder project, bool expanded)
+    {
+        project.Expanded = expanded;
+        if (string.IsNullOrWhiteSpace(Query.Text)) expandedFolders[project.Key] = expanded;
+    }
+
+    private void ToggleProject(object sender, RoutedEventArgs args)
+    {
+        if (sender is ToggleButton { DataContext: CollectionViewGroup { Name: ProjectFolder project } } button)
+            SetExpanded(project, button.IsChecked == true);
+        UpdateGroupButton();
+    }
+
+    private void UpdateGroupButton()
+    {
+        ToggleAll.Visibility = ProjectView.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        ToggleAll.IsEnabled = visibleGroups.Count > 0;
+        bool collapse = visibleGroups.Any(p => p.Expanded);
+        ToggleAll.ToolTip = collapse ? "全部折叠" : "全部展开";
+        AllIcon.Text = collapse ? "\uE70E" : "\uE70D";
+    }
+
+    private void ToggleAllGroups(object sender, RoutedEventArgs args)
+    {
+        bool expand = !visibleGroups.Any(p => p.Expanded);
+        foreach (var project in visibleGroups) SetExpanded(project, expand);
+        UpdateGroupButton();
+    }
+
+    private void SelectChat(object sender, SelectionChangedEventArgs args)
+    {
+        if (rebuilding) return;
+        showChosen = false;
+        UpdateSelection();
+    }
+
+    private async void ReadSelectedChat()
+    {
+        currentRead?.Cancel();
+        resetStatus.Stop();
+        reading = null;
+        Messages.ItemsSource = null;
+        FindBar.Visibility = Visibility.Collapsed;
+        Find.Clear();
+        var chat = Selected;
+        Detail.DataContext = chat;
+        if (chat == null) return;
+        NotIndexed.Visibility = chat.Indexed ? Visibility.Collapsed : Visibility.Visible;
+        NotIndexed.Text = inventory.IndexReadFailed ? "索引暂时无法读取，请按 F5 重新核实。" :
+            "这条记录在本地保存，可以恢复索引或直接归档。";
+        CopyTextButton.IsEnabled = false;
+        Status.Text = summary = $"{chat.Updated:yyyy-MM-dd HH:mm}";
+        Status.ToolTip = chat.Id.ToString();
+        EmptyMessages.Visibility = Visibility.Visible;
+        EmptyMessages.Text = "正在读取对话…";
+        using var pending = new CancellationTokenSource();
+        currentRead = pending;
+        try
+        {
+            var result = await Task.Run(() => Transcript.Read(chat.File, pending.Token));
+            if (pending.IsCancellationRequested) return;
+            reading = result;
+            CopyTextButton.IsEnabled = result.Messages.Count > 0;
+            summary = $"{chat.Updated:yyyy-MM-dd HH:mm}   ·   {result.Messages.Count} 条消息";
+            if (result.Skipped > 0) summary += $"   ·   跳过 {result.Skipped} 条记录";
+            Status.Text = summary;
+            RenderMessages();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (pending.IsCancellationRequested) return;
+            EmptyMessages.Text = "暂时无法读取这份记录。按 F5 刷新后重试。";
+            Status.Text = "读取失败";
+            Status.ToolTip = ex.Message;
+        }
+        finally
+        {
+            if (currentRead == pending) currentRead = null;
+        }
+    }
+
+    private void RenderMessages()
+    {
+        if (reading == null) return;
+        string query = Find.Text.Trim();
+        var list = query.Length == 0 ? reading.Messages :
+            reading.Messages.Where(m => m.Text.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+        Messages.ItemsSource = list;
+        FindCount.Text = $"{list.Count} 条";
+        EmptyMessages.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyMessages.Text = query.Length == 0 ? "这份记录中没有可显示的文字消息" : "没有匹配的消息";
+        if (list.Count > 0) Messages.ScrollIntoView(list[0]);
+    }
+
+    private void FilterMessages(object sender, TextChangedEventArgs args) => RenderMessages();
+    private void ShowFind(object sender, RoutedEventArgs args)
+    {
+        FindBar.Visibility = Visibility.Visible;
+        Find.Focus();
+        Find.SelectAll();
+    }
+
+    private void CloseFind(object sender, RoutedEventArgs args)
+    {
+        Find.Clear();
+        FindBar.Visibility = Visibility.Collapsed;
+        ChatList.Focus();
+    }
+
+    private void ScrollText(object sender, MouseWheelEventArgs args)
+    {
+        for (var node = VisualTreeHelper.GetParent((TextBox)sender); node != null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is not ScrollViewer viewer) continue;
+            args.Handled = true;
+            viewer.RaiseEvent(new MouseWheelEventArgs(args.MouseDevice, args.Timestamp, args.Delta)
+                               { RoutedEvent = Mouse.MouseWheelEvent });
+            break;
+        }
+    }
+
+    private void MessageScrollChanged(object sender, ScrollChangedEventArgs args)
+    {
+        if (args.OriginalSource is not ScrollViewer viewer || viewer.TemplatedParent != Messages) return;
+        JumpToEnd.Visibility = viewer.ScrollableHeight - viewer.VerticalOffset > 4
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void GoToEnd(object sender, RoutedEventArgs args)
+    {
+        if (Messages.Template.FindName("PART_ScrollViewer", Messages) is ScrollViewer viewer)
+            viewer.ScrollToEnd();
+    }
+
+    private void Flash(string text)
+    {
+        resetStatus.Stop();
+        Status.Text = text;
+        resetStatus.Start();
+    }
+
+    private void Copy(string text, string success)
+    {
+        try
+        {
+            Clipboard.SetText(text);
+            Flash(success);
+        }
+        catch (System.Runtime.InteropServices.COMException) { Flash("剪贴板正忙，请重试"); }
+    }
+
+    private void CopyLink(object sender, RoutedEventArgs args)
+    {
+        if (Selected is { } chat) Copy(chat.LocalLink, "已复制本机会话链接");
+    }
+
+    private void CopyText(object sender, RoutedEventArgs args)
+    {
+        if (reading == null) return;
+        var text = string.Join("\r\n\r\n", reading.Messages.Select(m => $"{m.Role}  {m.Time}\r\n{m.Text}"));
+        Copy(text, "已复制这条会话的文字");
+    }
+
+    private void CopyMessage(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { DataContext: Message message }) Copy(message.Text, "已复制这条消息");
+    }
+
+    private void OpenFromList(object sender, MouseButtonEventArgs args)
+    {
+        if (Multi || operationStop != null) return;
+        if (args.OriginalSource is DependencyObject target &&
+            ItemsControl.ContainerFromElement(ChatList, target) is ListBoxItem { DataContext: ChatRow })
+            OpenChat(sender, args);
+    }
+
+    private void OpenChat(object sender, RoutedEventArgs args)
+    {
+        if (Multi || operationStop != null || Selected is not { } chat) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(chat.LocalLink) { UseShellExecute = true });
+            Flash("已请求 Codex 打开会话");
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Flash("无法启动 Codex，请检查桌面版安装");
+        }
+    }
+
+    private async void HandleKey(object sender, KeyEventArgs args)
+    {
+        if (operationStop != null) return;
+        if (args.Key == Key.F5) await RefreshHistory();
+        else if (args.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            Query.Focus();
+            Query.SelectAll();
+        }
+        else if (args.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control && Detail.IsVisible) ShowFind(sender, args);
+        else if (args.Key == Key.Escape && FindBar.IsVisible) CloseFind(sender, args);
+        else if (args.Key == Key.Escape && Query.IsKeyboardFocusWithin) ClearSearch(sender, args);
+        else if (args.Key == Key.Escape && showChosen) ToggleChosen(sender, args);
+        else if (args.Key == Key.Escape && Multi) ToggleMulti(sender, args);
+        else if (args.Key == Key.Enter && Query.IsKeyboardFocusWithin && ChatList.Items.Count > 0)
+        {
+            Preview((ChatRow)ChatList.Items[0]);
+            ChatList.Focus();
+        }
+        else if (args.Key == Key.Space && Multi && Keyboard.FocusedElement is ListBoxItem { DataContext: ChatRow row })
+        {
+            row.IsMarked = !row.IsMarked;
+            UpdateSelection();
+        }
+        else if (args.Key == Key.Enter && ChatList.IsKeyboardFocusWithin && Keyboard.FocusedElement is not ToggleButton)
+        {
+            if (Multi && PreviewRow is { } rowToRead) Preview(rowToRead);
+            else OpenChat(sender, args);
+        }
+        else return;
+        args.Handled = true;
+    }
+}
