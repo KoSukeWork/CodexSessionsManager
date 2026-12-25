@@ -299,21 +299,29 @@
                         </DockPanel>
                     </Border>
                     <Border CornerRadius="8" Background="{DynamicResource TabTrack}" Padding="3">
-                        <Grid>
+                        <Grid TextElement.FontSize="13">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="1*"/>
                                 <ColumnDefinition Width="1*"/>
-                                <ColumnDefinition Width="1.15*"/>
-                                <ColumnDefinition Width="1.55*"/>
+                                <ColumnDefinition Width="1.28*"/>
+                                <ColumnDefinition Width="1.95*"/>
+                                <ColumnDefinition Width="1.85*"/>
                             </Grid.ColumnDefinitions>
-                            <RadioButton x:Name="Active" Content="会话" IsChecked="True" Checked="TabChanged"/>
-                            <RadioButton x:Name="Archived" Grid.Column="1" Content="归档" Checked="TabChanged"/>
-                            <RadioButton x:Name="Agents" Grid.Column="2" Content="子任务" Checked="TabChanged"/>
-                            <RadioButton x:Name="Unindexed" Grid.Column="3" Padding="3,6" Checked="TabChanged"
+                            <RadioButton x:Name="Active" Content="会话" Padding="2,6" IsChecked="True" Checked="TabChanged"/>
+                            <RadioButton x:Name="Archived" Grid.Column="1" Padding="2,6" Content="归档" Checked="TabChanged"/>
+                            <RadioButton x:Name="Agents" Grid.Column="2" Padding="2,6" Content="子任务" Checked="TabChanged"/>
+                            <RadioButton x:Name="Unindexed" Grid.Column="3" Padding="2,6" Checked="TabChanged"
                                          AutomationProperties.Name="{Binding Text, ElementName=UnindexedName}">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock x:Name="UnindexedName" Text="未索引"/>
-                                    <TextBlock x:Name="UnindexedCount" Margin="5,0,0,0" FontSize="12" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="UnindexedCount" Margin="4,0,0,0" FontSize="12" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="IndexOnly" Grid.Column="4" Padding="2,6" Checked="TabChanged"
+                                         AutomationProperties.Name="仅索引" ToolTip="索引或桌面目录中有记录，本机未找到正文文件。仅供查看。">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="仅索引"/>
+                                    <TextBlock x:Name="IndexOnlyCount" Margin="4,0,0,0" FontSize="12" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </RadioButton>
                         </Grid>
@@ -495,9 +503,47 @@
                     <TextBlock Style="{StaticResource Icon}" Text="&#xE8BD;" FontSize="27"
                                HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
                 </Border>
-                <TextBlock Text="选择一条会话" Margin="0,18,0,7" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-                <TextBlock Text="在这里阅读原文，或在 Codex 中打开" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="WelcomeTitle" Text="选择一条会话" Margin="0,18,0,7" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="WelcomeHint" Text="在这里阅读原文，或在 Codex 中打开" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center"/>
             </StackPanel>
+            <DockPanel x:Name="IndexPanel" Visibility="Collapsed">
+                <Border DockPanel.Dock="Top" Padding="25,20,23,17" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                    <DockPanel>
+                        <Button x:Name="IndexCopy" DockPanel.Dock="Right" Content="复制 ID" Click="CopyIndexId" FontSize="13"
+                                VerticalAlignment="Center" Padding="12,7" Margin="16,0,0,0" ToolTip="复制会话 ID"/>
+                        <StackPanel>
+                            <TextBlock Text="仅索引  ·  只读" FontSize="12" Foreground="{DynamicResource Label}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"
+                                       FontSize="19" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+                <ScrollViewer x:Name="IndexScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="25,20,25,24">
+                        <Border Background="{DynamicResource UserCard}" Padding="14,12" CornerRadius="8">
+                            <TextBlock x:Name="IndexExplanation" TextWrapping="Wrap" Foreground="{DynamicResource Body}" LineHeight="22"/>
+                        </Border>
+                        <StackPanel x:Name="ExcerptPanel" Margin="0,21,0,2" Visibility="Collapsed">
+                            <TextBlock Text="索引摘录" FontWeight="SemiBold" Foreground="{DynamicResource Label}" Margin="0,0,0,7"/>
+                            <TextBox x:Name="IndexExcerpt" TextWrapping="Wrap" IsReadOnly="True" IsUndoEnabled="False"
+                                     TextBlock.LineHeight="23" PreviewMouseWheel="ScrollText"/>
+                        </StackPanel>
+                        <ItemsControl x:Name="IndexFields" Margin="0,13,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Padding="0,12" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                                        <DockPanel>
+                                            <TextBlock Text="{Binding Key}" Width="106" Foreground="{DynamicResource Muted}" FontSize="13"/>
+                                            <TextBox Text="{Binding Value, Mode=OneWay}" IsReadOnly="True" IsUndoEnabled="False"
+                                                     TextWrapping="Wrap" PreviewMouseWheel="ScrollText"/>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
             <DockPanel x:Name="BatchPanel" Visibility="Collapsed">
                 <Border DockPanel.Dock="Top" Padding="24,22,20,18" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
                     <StackPanel>

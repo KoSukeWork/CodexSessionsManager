@@ -1,17 +1,20 @@
-using Microsoft.Data.Sqlite;
 using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace CodexHistory;
 
-public enum ChatSection { Active, Archived, Agents, Unindexed }
+public enum ChatSection { Active, Archived, Agents, Unindexed, IndexOnly }
 
-public sealed record Chat(Guid Id, string File, string Title, string Directory, string Provider,
-                        DateTime Updated, bool Archived, bool IsAgent, bool Indexed, ProjectFolder Project)
+public sealed record IndexInfo(string Sources, string Excerpt, string RecordedPath, bool ChatGpt);
+
+public sealed record Chat(Guid Id, string? File, string Title, string Directory, string Provider,
+                        DateTime Updated, bool Archived, bool IsAgent, bool Indexed, ProjectFolder Project,
+                        IndexInfo? Info = null)
 {
     public ChatSection Section => this switch
     {
+        { File: null } => ChatSection.IndexOnly,
         { Indexed: false } => ChatSection.Unindexed,
         { IsAgent: true } => ChatSection.Agents,
         { Archived: true } => ChatSection.Archived,
@@ -19,6 +22,7 @@ public sealed record Chat(Guid Id, string File, string Title, string Directory, 
     };
 
     public string LocalLink => $"codex://threads/{Id:D}";
+    public string UpdatedLabel => Updated == DateTime.MinValue ? "时间未知" : $"{Updated:yyyy-MM-dd HH:mm}";
     public string ArchiveLabel => Archived ? "已归档" : "";
     public string Folder => Path.GetFileName(Directory.TrimEnd('\\', '/')) is { Length: > 0 } name
         ? name : "本地会话";
@@ -26,6 +30,7 @@ public sealed record Chat(Guid Id, string File, string Title, string Directory, 
     {
         get
         {
+            if (Updated == DateTime.MinValue) return "时间未知";
             string date = Updated.Date == DateTime.Today ? Updated.ToString("HH:mm") :
                 Updated.Year == DateTime.Now.Year ? Updated.ToString("MM/dd") : Updated.ToString("yyyy/MM/dd");
             return Archived && Section != ChatSection.Archived ? $"已归档 · {date}" : date;
@@ -34,16 +39,15 @@ public sealed record Chat(Guid Id, string File, string Title, string Directory, 
     public bool Matches(string query) => Title.Contains(query, StringComparison.OrdinalIgnoreCase)
         || Project.Label.Contains(query, StringComparison.OrdinalIgnoreCase)
         || Directory.Contains(query, StringComparison.OrdinalIgnoreCase)
-        || Provider.Contains(query, StringComparison.OrdinalIgnoreCase);
+        || Provider.Contains(query, StringComparison.OrdinalIgnoreCase)
+        || Info?.Sources.Contains(query, StringComparison.OrdinalIgnoreCase) == true
+        || Info?.Excerpt.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
 }
 
 public sealed record Inventory(List<Chat> Chats, string Notice, bool IndexReadFailed = false);
 
-public static class HistoryStore
+public static partial class HistoryStore
 {
-    private sealed record Metadata(string Title, string Directory, string Provider, DateTime Updated,
-                                   bool Archived, bool IsAgent, string ProjectId);
-
     public static string Home => Environment.GetEnvironmentVariable("CODEX_HOME") is { Length: > 0 } root
         ? root : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
 
@@ -55,59 +59,9 @@ public static class HistoryStore
         return WhiteSpace.Replace(shortText, " ").Trim();
     }
 
-    private static Dictionary<Guid, Metadata>? LoadIndex(string root, ProjectCatalog catalog, List<string> notices)
-    {
-        var result = new Dictionary<Guid, Metadata>();
-        try
-        {
-            string dir = Environment.GetEnvironmentVariable("CODEX_SQLITE_HOME") is { Length: > 0 } location
-                ? location : root;
-            var db = new DirectoryInfo(dir).EnumerateFiles("state_*.sqlite")
-                .Where(file => Regex.IsMatch(file.Name, @"^state_\d+\.sqlite$"))
-                .OrderByDescending(file => file.LastWriteTimeUtc).FirstOrDefault();
-            if (db == null) return result;
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-            {
-                DataSource = db.FullName, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 1
-            }.ToString());
-            connection.Open();
-            try { catalog.LoadProjects(connection); }
-            catch (Exception ex) when (ex is SqliteException or InvalidCastException)
-            {
-                notices.Add("部分项目已按目录分组");
-            }
-            using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA table_info(threads)";
-            var columns = new HashSet<string>();
-            using (var schema = command.ExecuteReader())
-                while (schema.Read()) columns.Add(schema.GetString(1));
-            string Field(string field) => columns.Contains(field) ? $"coalesce({field}, '')" : "''";
-            command.CommandText = $"""
-                SELECT id, {Field("name")}, substr({Field("title")},1,320), {Field("cwd")},
-                       {Field("model_provider")}, updated_at, archived, {Field("source")}, {Field("project_id")}
-                FROM threads
-                """;
-            using var rows = command.ExecuteReader();
-            while (rows.Read())
-            {
-                if (!Guid.TryParse(rows.GetString(0), out var id)) continue;
-                var name = rows.GetString(1);
-                var title = string.IsNullOrWhiteSpace(name) ? rows.GetString(2) : name;
-                var time = rows.IsDBNull(5) ? 0 : rows.GetInt64(5);
-                var updated = time is > 0 and < 253402300800
-                    ? DateTimeOffset.FromUnixTimeSeconds(time).LocalDateTime : DateTime.MinValue;
-                result[id] = new Metadata(title, rows.GetString(3), rows.GetString(4),
-                    updated, rows.GetBoolean(6), rows.GetString(7).Contains("subagent", StringComparison.OrdinalIgnoreCase),
-                    rows.GetString(8));
-            }
-        }
-        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or InvalidCastException)
-        {
-            notices.Add("索引暂时不可用，请按 F5 重试");
-            return null;
-        }
-        return result;
-    }
+    private static string CleanDirectory(string path) =>
+        path.StartsWith(@"\\?\UNC\") ? @"\\" + path[8..] :
+        path.StartsWith(@"\\?\") ? path[4..] : path;
 
     private static Dictionary<Guid, string> LoadNames(string root, List<string> notices)
     {
@@ -142,7 +96,7 @@ public static class HistoryStore
         if (!Directory.Exists(root)) return new([], "找不到本机 Codex 数据目录");
         var notices = new List<string>();
         var catalog = new ProjectCatalog();
-        var index = LoadIndex(root, catalog, notices);
+        var index = ReadIndexes(root, catalog, notices, out bool mainFailed);
         try { catalog.LoadDesktopAssignments(root); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -165,20 +119,21 @@ public static class HistoryStore
                 if (name.EndsWith(".zst", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
                 if (!name.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) || name.Length < 42 ||
                     !Guid.TryParseExact(name[^42..^6], "D", out Guid id)) continue;
-                if (chats.TryGetValue(id, out var existing) && !existing.File.EndsWith(".zst")) continue;
-                var meta = index?.GetValueOrDefault(id);
-                string title = names.GetValueOrDefault(id) ?? meta?.Title ?? "";
-                bool archived = meta?.Archived ?? folder == "archived_sessions";
-                DateTime time = meta?.Updated ?? DateTime.MinValue;
-                string cwd = meta?.Directory ?? "";
-                string provider = meta?.Provider ?? "";
-                bool agent = meta?.IsAgent ?? false;
-                if (meta == null || string.IsNullOrWhiteSpace(title) && !agent)
+                if (chats.TryGetValue(id, out var existing) && existing.File?.EndsWith(".zst") != true) continue;
+                var metadata = index.GetValueOrDefault(id);
+                var primary = metadata?.InMainIndex == true ? metadata : null;
+                string title = names.GetValueOrDefault(id) ?? primary?.Title ?? "";
+                bool archived = primary?.Archived ?? folder == "archived_sessions";
+                DateTime time = primary?.Updated ?? DateTime.MinValue;
+                string cwd = primary?.Directory ?? "";
+                string provider = primary?.Provider ?? "";
+                bool agent = primary?.IsAgent ?? false;
+                if (primary == null || string.IsNullOrWhiteSpace(title) && !agent)
                 {
                     try
                     {
                         var head = Transcript.ReadHeader(file.FullName, string.IsNullOrWhiteSpace(title));
-                        if (meta == null)
+                        if (primary == null)
                         {
                             cwd = head.Directory;
                             provider = head.Provider;
@@ -189,16 +144,34 @@ public static class HistoryStore
                     }
                     catch (Exception ex) when (Transcript.IsFileError(ex)) { unreadable++; }
                 }
+                if (metadata != null)
+                {
+                    title = Prefer(title, metadata.Title);
+                    cwd = Prefer(cwd, metadata.Directory);
+                    provider = Prefer(provider, metadata.Provider);
+                    if (time == DateTime.MinValue) time = metadata.Updated;
+                }
                 if (time == DateTime.MinValue) time = file.LastWriteTime;
                 if (string.IsNullOrWhiteSpace(title)) title = (agent ? "子任务" : "本地会话") + $" · {time:yyyy-MM-dd HH:mm}";
-                if (cwd.StartsWith(@"\\?\UNC\")) cwd = @"\\" + cwd[8..];
-                else if (cwd.StartsWith(@"\\?\")) cwd = cwd[4..];
+                cwd = CleanDirectory(cwd);
                 chats[id] = new Chat(id, file.FullName, CleanTitle(title), cwd, provider,
-                                     time, archived, agent, meta != null, catalog.Resolve(id, meta?.ProjectId, cwd));
+                                     time, archived, agent, primary != null, catalog.Resolve(id, metadata?.ProjectId, cwd));
             }
         }
         if (unreadable > 0) notices.Add($"{unreadable} 份记录的标题暂时不可读");
+        // Match by ID, not rollout_path. Compression can leave an old .jsonl path in SQLite.
+        var chatGpt = new ProjectFolder("chatgpt-catalog", "ChatGPT", int.MaxValue - 1);
+        foreach (var (id, meta) in index)
+        {
+            if (chats.ContainsKey(id)) continue;
+            string cwd = CleanDirectory(meta.Directory);
+            var project = meta.Info.ChatGpt && cwd.Length == 0 ? chatGpt : catalog.Resolve(id, meta.ProjectId, cwd);
+            var title = Prefer(names.GetValueOrDefault(id) ?? "", meta.Title);
+            if (string.IsNullOrWhiteSpace(title)) title = Prefer(meta.Info.Excerpt, $"未命名记录 · {id.ToString()[..8]}");
+            chats[id] = new Chat(id, null, CleanTitle(title), cwd, meta.Provider, meta.Updated,
+                meta.Archived, meta.IsAgent, meta.InMainIndex, project, meta.Info);
+        }
         ProjectCatalog.DistinguishNames(chats.Values);
-        return new(chats.Values.OrderByDescending(c => c.Updated).ToList(), string.Join(" · ", notices), index == null);
+        return new(chats.Values.OrderByDescending(c => c.Updated).ToList(), string.Join(" · ", notices), mainFailed);
     }
 }

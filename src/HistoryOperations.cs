@@ -6,7 +6,7 @@ public sealed record OperationResult(Inventory Inventory, int Succeeded, int Ski
 
 public static class HistoryOperations
 {
-    public static bool AppliesTo(Chat chat, HistoryAction action) => action switch
+    public static bool AppliesTo(Chat chat, HistoryAction action) => chat.File != null && action switch
     {
         HistoryAction.Index => !chat.Indexed,
         HistoryAction.Archive => !chat.Archived,
@@ -14,7 +14,7 @@ public static class HistoryOperations
         _ => false
     };
 
-    private static bool ReachedTarget(Chat chat, HistoryAction action) => chat.Indexed &&
+    private static bool ReachedTarget(Chat chat, HistoryAction action) => chat.File != null && chat.Indexed &&
         (action == HistoryAction.Index || chat.Archived == (action == HistoryAction.Archive));
 
     public static async Task<OperationResult> RunAsync(string root, IReadOnlyList<Chat> selection, HistoryAction action,
@@ -35,7 +35,7 @@ public static class HistoryOperations
                 if (stop.IsCancellationRequested) break;
                 try
                 {
-                    if (!current.TryGetValue(item.Id, out var chat))
+                    if (!current.TryGetValue(item.Id, out var chat) || chat.File == null)
                         errors[item.Id] = "本地文件不存在，请刷新列表。";
                     else if (!ReachedTarget(chat, action))
                         await server.RunAsync(item.Id, action);
@@ -69,7 +69,7 @@ public static class HistoryOperations
     private static bool InExpectedFolder(string root, Chat chat)
     {
         string folder = Path.Combine(root, chat.Archived ? "archived_sessions" : "sessions");
-        return Path.GetFullPath(chat.File).StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar,
+        return chat.File != null && Path.GetFullPath(chat.File).StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
     }
 }

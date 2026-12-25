@@ -28,14 +28,14 @@ public partial class MainWindow
     private IEnumerable<ChatRow> Rows => ChatList.Items.Cast<ChatRow>();
     private List<Chat> Targets() => Multi
         ? Rows.Where(r => r.IsMarked).Select(r => r.Chat).ToList()
-        : Selected is { } chat ? [chat] : [];
+        : Selected is { File: not null } chat ? [chat] : [];
     private CancellationTokenSource? operationStop;
     private bool closeAfterOperation;
     private bool indexAvailable;
 
     private void ToggleMulti(object sender, RoutedEventArgs args)
     {
-        if (operationStop != null) return;
+        if (operationStop != null || IndexOnly.IsChecked == true) return;
         Multi = !Multi;
         showChosen = false;
         MarkAll(false);
@@ -100,9 +100,11 @@ public partial class MainWindow
         OpenInCodex.Visibility = Multi ? Visibility.Collapsed : Visibility.Visible;
         BatchPanel.Visibility = Multi && (Selected == null || showChosen) ? Visibility.Visible : Visibility.Collapsed;
         BackToChat.Visibility = showChosen ? Visibility.Visible : Visibility.Collapsed;
-        Detail.Visibility = Selected != null && !showChosen ? Visibility.Visible : Visibility.Collapsed;
+        Detail.Visibility = Selected?.File != null && !showChosen ? Visibility.Visible : Visibility.Collapsed;
+        IndexPanel.Visibility = Selected is { File: null } ? Visibility.Visible : Visibility.Collapsed;
         Welcome.Visibility = !Multi && Selected == null ? Visibility.Visible : Visibility.Collapsed;
         MultiButton.Content = Multi ? "完成" : "多选";
+        MultiButton.Visibility = IndexOnly.IsChecked == true ? Visibility.Collapsed : Visibility.Visible;
         MultiButton.IsEnabled = Multi || ChatList.Items.Count > 0;
         ClearChoices.IsEnabled = count > 0;
         ChooseAll.Content = $"全选 {ChatList.Items.Count} 条";

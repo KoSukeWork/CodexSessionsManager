@@ -148,7 +148,8 @@ public partial class MainWindow : Window
         inventory = updated;
         UnindexedName.Text = inventory.IndexReadFailed ? "待核实" : "未索引";
         UnindexedCount.Text = inventory.Chats.Count(c => c.Section == ChatSection.Unindexed).ToString();
-        Unindexed.ToolTip = inventory.IndexReadFailed ? "暂时无法核实本地文件的索引状态" : "仅显示当前 Codex 索引中没有的本地记录";
+        IndexOnlyCount.Text = inventory.Chats.Count(c => c.Section == ChatSection.IndexOnly).ToString();
+        Unindexed.ToolTip = inventory.IndexReadFailed ? "暂时无法核实本地文件的索引状态" : "有本地正文，但当前 Codex 主索引中没有记录";
         ApplyFilter();
     }
 
@@ -176,9 +177,15 @@ public partial class MainWindow : Window
         var previewId = Selected?.Id;
         var marked = Rows.Where(r => r.IsMarked).Select(r => r.Chat.Id).ToHashSet();
         var words = Query.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var section = Unindexed.IsChecked == true ? ChatSection.Unindexed :
+        var section = IndexOnly.IsChecked == true ? ChatSection.IndexOnly :
+                      Unindexed.IsChecked == true ? ChatSection.Unindexed :
                       Agents.IsChecked == true ? ChatSection.Agents :
                       Archived.IsChecked == true ? ChatSection.Archived : ChatSection.Active;
+        bool only = section == ChatSection.IndexOnly;
+        if (only) Multi = false;
+        WelcomeTitle.Text = only ? "仅索引记录" : "选择一条会话";
+        WelcomeHint.Text = only ? "选择左侧记录，查看来源和可用的摘要" : "在这里阅读原文，或在 Codex 中打开";
+        Hint.Text = only ? "搜标题、项目、来源、摘要或 ID" : "搜项目、标题、目录、提供方或 ID";
         // Short numbers in a multiword project name should not match random parts of a session UUID.
         bool Matches(Chat c, string word) => c.Matches(word) || (words.Length == 1 || word.Length >= 4)
             && c.Id.ToString().Contains(word, StringComparison.OrdinalIgnoreCase);
@@ -215,6 +222,7 @@ public partial class MainWindow : Window
         string label = section switch
         {
             ChatSection.Unindexed => "条未索引记录",
+            ChatSection.IndexOnly => "条仅索引记录",
             ChatSection.Agents => "条子任务",
             ChatSection.Archived => "条归档会话",
             _ => "条会话"
@@ -262,6 +270,43 @@ public partial class MainWindow : Window
         UpdateSelection();
     }
 
+    private void ShowIndexInfo(Chat chat)
+    {
+        if (chat.Info is not { } info) return;
+        IndexPanel.DataContext = chat;
+        IndexCopy.Content = "复制 ID";
+        IndexExplanation.Text = info.ChatGpt
+            ? "这是 ChatGPT 目录记录，本机未找到对应的会话文件。"
+            : "未找到本地会话文件。仅凭索引无法恢复完整对话。";
+        var fields = new List<KeyValuePair<string, string>>();
+        void Add(string label, string value)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) fields.Add(new(label, value));
+        }
+        Add("来源", info.Sources);
+        Add("更新时间", chat.UpdatedLabel);
+        Add("项目", chat.Project.Label);
+        Add("工作目录", chat.Directory);
+        Add("提供方", chat.Provider);
+        Add("会话 ID", chat.Id.ToString());
+        Add("索引中的路径", info.RecordedPath);
+        IndexFields.ItemsSource = fields;
+        IndexExcerpt.Text = info.Excerpt;
+        ExcerptPanel.Visibility = info.Excerpt.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        IndexScroll.ScrollToHome();
+    }
+
+    private void CopyIndexId(object sender, RoutedEventArgs args)
+    {
+        if (Selected is not { File: null } chat) return;
+        try
+        {
+            Clipboard.SetText(chat.Id.ToString());
+            IndexCopy.Content = "已复制 ID";
+        }
+        catch (System.Runtime.InteropServices.COMException) { IndexCopy.Content = "点击重试"; }
+    }
+
     private async void ReadSelectedChat()
     {
         currentRead?.Cancel();
@@ -273,6 +318,11 @@ public partial class MainWindow : Window
         var chat = Selected;
         Detail.DataContext = chat;
         if (chat == null) return;
+        if (chat.File == null)
+        {
+            ShowIndexInfo(chat);
+            return;
+        }
         NotIndexed.Visibility = chat.Indexed ? Visibility.Collapsed : Visibility.Visible;
         NotIndexed.Text = inventory.IndexReadFailed ? "索引暂时无法读取，请按 F5 重新核实。" :
             "这条记录在本地保存，可以恢复索引或直接归档。";
@@ -405,7 +455,7 @@ public partial class MainWindow : Window
 
     private void OpenChat(object sender, RoutedEventArgs args)
     {
-        if (Multi || operationStop != null || Selected is not { } chat) return;
+        if (Multi || operationStop != null || Selected is not { File: not null } chat) return;
         try
         {
             Process.Start(new ProcessStartInfo(chat.LocalLink) { UseShellExecute = true });
