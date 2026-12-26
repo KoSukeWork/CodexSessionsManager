@@ -26,8 +26,8 @@ public partial class MainWindow : Window
     private readonly string preferencePath;
     private readonly DesktopMonitor desktop;
     private readonly DispatcherTimer desktopTimer = new() { Interval = TimeSpan.FromSeconds(4) };
-    private bool checkingDesktop;
-    private bool repairPending;
+    private readonly SemaphoreSlim desktopCheck = new(1, 1);
+    private RestartDialog? restartDialog;
     private DesktopState desktopState;
     private bool restartNeeded;
     private Appearance appearance;
@@ -122,37 +122,33 @@ public partial class MainWindow : Window
 
     private async Task CheckDesktop(bool repaired = false)
     {
-        repairPending |= repaired;
-        if (checkingDesktop) return;
-        checkingDesktop = true;
+        // A repair must await its own fresh check even if the timer is polling.
+        if (repaired) await desktopCheck.WaitAsync();
+        else if (!desktopCheck.Wait(0)) return;
         try
         {
-            do
+            var state = await Task.Run(() =>
             {
-                bool record = repairPending;
-                repairPending = false;
-                var state = await Task.Run(() =>
-                {
-                    if (record) desktop.RecordRepair();
-                    return desktop.Check();
-                });
-                desktopState = state;
-                DesktopStatus.Text = state switch
-                {
-                    DesktopState.Running => "桌面版运行中",
-                    DesktopState.Stopped => "桌面版未运行",
-                    DesktopState.RestartRequired => "桌面版待重启",
-                    _ => "桌面版状态未知"
-                };
-                RestartText.Text = state == DesktopState.Unknown
-                    ? "无法确认桌面版状态。如仍无法续聊，请完全退出并重新打开 Codex。"
-                    : "修复后桌面版仍在运行。请完全退出 Codex（包括托盘），再重新打开。";
-                restartNeeded = state == DesktopState.RestartRequired ||
-                    state == DesktopState.Unknown && desktop.HasRepair;
-                UpdateRestartNotice();
-            } while (repairPending);
+                if (repaired) desktop.RecordRepair();
+                return desktop.Check();
+            });
+            desktopState = state;
+            DesktopStatus.Text = state switch
+            {
+                DesktopState.Running => "桌面版运行中",
+                DesktopState.Stopped => "桌面版未运行",
+                DesktopState.RestartRequired => "桌面版待重启",
+                _ => "桌面版状态未知"
+            };
+            RestartText.Text = state == DesktopState.Unknown
+                ? "无法确认桌面版状态。如仍无法续聊，请完全退出并重新打开 Codex。"
+                : "修复后桌面版仍在运行。请完全退出 Codex（包括托盘），再重新打开。";
+            restartNeeded = state == DesktopState.RestartRequired ||
+                state == DesktopState.Unknown && desktop.HasRepair;
+            UpdateRestartNotice();
+            if (!restartNeeded && restartDialog?.IsVisible == true) restartDialog.Close();
         }
-        finally { checkingDesktop = false; }
+        finally { desktopCheck.Release(); }
     }
 
     private bool OnHome => RepairPage.Visibility == Visibility.Visible;

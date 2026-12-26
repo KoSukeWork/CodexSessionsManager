@@ -311,6 +311,7 @@ public partial class MainWindow
             OperationProgress.Value = done;
             OperationStatus.Text = done == targets.Count ? "正在核对本地索引和文件…" : $"正在{label}  {done} / {targets.Count}";
         });
+        string? restartSummary = null;
         try
         {
             var result = await Task.Run(() => run(progress, stop.Token));
@@ -326,6 +327,8 @@ public partial class MainWindow
                 if (cached > 0) parts.Add($"{cached} 条仍有旧索引或缓存，见「仅索引」");
             }
             OperationStatus.Text = string.Join("  ·  ", parts);
+            if (checkRestart && result.Succeeded > 0 && restartNeeded)
+                restartSummary = OperationStatus.Text;
             if (OnHome && restartNeeded && checkRestart && result.Succeeded > 0)
                 OperationStatus.Text += desktopState == DesktopState.RestartRequired ? "  ·  请重启桌面版" : "  ·  请确认桌面版已重启";
             if (result.Errors.Count > 0)
@@ -358,5 +361,10 @@ public partial class MainWindow
             UpdateSelection();
             if (closeAfterOperation) Close();
         }
+        if (restartSummary == null || !IsLoaded || closeAfterOperation || !restartNeeded) return;
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        restartDialog = new RestartDialog(this, restartSummary, desktopState);
+        try { restartDialog.ShowDialog(); }
+        finally { restartDialog = null; }
     }
 }
