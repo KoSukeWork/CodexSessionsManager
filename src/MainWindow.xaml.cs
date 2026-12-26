@@ -136,7 +136,7 @@ public partial class MainWindow : Window
             $"共 {indexed + missing} 条本地会话  ·  已索引 {indexed} 条";
         MissingHeading.Text = refreshing || !indexAvailable ? "未索引会话" : $"未索引会话 · {missing} 条";
         RepairNote.Text = inventory.Notice.Length > 0 ? inventory.Notice :
-            "按 F5 刷新。仅索引记录不参与修复。如需选择部分会话，请进入高级选项。";
+            "F5 刷新  ·  仅索引记录不参与修复  ·  可在高级选项中选择部分会话";
     }
 
     private async void QuickIndexClick(object sender, RoutedEventArgs args)

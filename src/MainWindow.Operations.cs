@@ -179,6 +179,7 @@ public partial class MainWindow
             DeleteHeading.Text = "正在检查提供商…";
             DeleteSummary.Text = "读取 Codex 默认配置，核对正文、主索引和桌面缓存";
         }
+        if (quick) ExpandForReview();
         DeleteOverlay.Visibility = Visibility.Visible;
         CancelDelete.Focus();
         try
@@ -236,6 +237,7 @@ public partial class MainWindow
     private void CloseDeleteReview()
     {
         DeleteOverlay.Visibility = Visibility.Collapsed;
+        RestoreAfterReview();
         DeleteList.ItemsSource = null;
         deleteReview = null;
         cleanupReview = null;
