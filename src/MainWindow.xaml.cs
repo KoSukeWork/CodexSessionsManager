@@ -116,6 +116,8 @@ public partial class MainWindow : Window
     {
         if (operationStop != null || DeleteOverlay.IsVisible) return;
         bool home = sender == HomeButton;
+        if (home == OnHome) return;
+        ResizeForPage(home);
         RepairPage.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
         AdvancedPage.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
         if (home) AdvancedButton.Focus();
