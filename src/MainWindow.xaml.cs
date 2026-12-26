@@ -107,8 +107,41 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
-        Query.Focus();
         await RefreshHistory();
+    }
+
+    private bool OnHome => RepairPage.Visibility == Visibility.Visible;
+
+    private void Navigate(object sender, RoutedEventArgs args)
+    {
+        if (operationStop != null || DeleteOverlay.IsVisible) return;
+        bool home = sender == HomeButton;
+        RepairPage.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedPage.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
+        if (home) AdvancedButton.Focus();
+        else Query.Focus();
+    }
+
+    private void UpdateHome()
+    {
+        int total = inventory.Chats.Count(c => c.File != null);
+        int missing = inventory.Chats.Count(c => c.Section == ChatSection.Unindexed);
+        bool ready = !refreshing && indexAvailable && operationStop == null;
+        QuickProvider.IsEnabled = ready && total > 0;
+        QuickIndex.IsEnabled = ready && missing > 0;
+        AdvancedButton.IsEnabled = operationStop == null;
+        RepairSummary.Text = refreshing ? "正在读取本地会话…" : !indexAvailable ? "暂时无法核实索引，请按 F5 重试" :
+            $"全部 {total} 条本地会话  ·  包含归档和子任务";
+        MissingHeading.Text = refreshing || !indexAvailable ? "未索引会话" : $"未索引会话 · {missing} 条";
+        RepairNote.Text = inventory.Notice.Length > 0 ? inventory.Notice :
+            "按 F5 刷新。仅索引记录不参与修复。如需选择部分会话，请进入高级选项。";
+    }
+
+    private async void QuickIndexClick(object sender, RoutedEventArgs args)
+    {
+        var all = inventory.Chats.Where(c => c.Section == ChatSection.Unindexed).ToList();
+        await RunBatch("恢复索引", all, (progress, stop) =>
+            HistoryOperations.RunAsync(root, all, HistoryAction.Index, progress, stop));
     }
 
     private async void RefreshClick(object sender, RoutedEventArgs args) => await RefreshHistory();
@@ -117,6 +150,7 @@ public partial class MainWindow : Window
     {
         if (refreshing || operationStop != null) return;
         refreshing = true;
+        UpdateHome();
         Refresh.IsEnabled = false;
         Actions.IsEnabled = false;
         CountLabel.Text = "正在读取本地记录…";
@@ -140,6 +174,7 @@ public partial class MainWindow : Window
         {
             Refresh.IsEnabled = true;
             refreshing = false;
+            UpdateHome();
             Actions.IsEnabled = indexAvailable;
         }
     }
@@ -224,7 +259,7 @@ public partial class MainWindow : Window
         finally { rebuilding = false; }
         UpdateSelection();
         if (previous != null) ChatList.ScrollIntoView(previous);
-        else if (ChatList.Template.FindName("PART_ScrollViewer", ChatList) is ScrollViewer viewer) viewer.ScrollToTop();
+        else if (ChatList.IsVisible && ChatList.Template.FindName("PART_ScrollViewer", ChatList) is ScrollViewer viewer) viewer.ScrollToTop();
         EmptyList.Visibility = matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         string label = section switch
         {
@@ -494,6 +529,7 @@ public partial class MainWindow : Window
         }
         if (operationStop != null) return;
         if (args.Key == Key.F5) await RefreshHistory();
+        else if (OnHome) return;
         else if (args.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control)
         {
             Query.Focus();

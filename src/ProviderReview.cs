@@ -7,7 +7,7 @@ namespace CodexHistory;
 
 internal sealed class ProviderReview
 {
-    private sealed record Snapshot(long Size, long Time, string Header, string Index, string? Desktop, string? Dev);
+    private sealed record Snapshot(long Size, long Time, string Header, string? Index, string? Desktop, string? Dev);
     private readonly Dictionary<Guid, Snapshot> snapshots = [];
     private readonly string root;
     private readonly string database;
@@ -109,7 +109,7 @@ internal sealed class ProviderReview
     {
         var file = new FileInfo(chat.File!);
         string folder = Path.GetFullPath(Path.Combine(root, chat.Archived ? "archived_sessions" : "sessions")) + Path.DirectorySeparatorChar;
-        if (!chat.Indexed || !file.FullName.StartsWith(folder, StringComparison.OrdinalIgnoreCase) ||
+        if (!file.FullName.StartsWith(folder, StringComparison.OrdinalIgnoreCase) ||
             !file.Exists || file.Attributes.HasFlag(FileAttributes.ReparsePoint))
             throw new IOException("正文位置异常，请刷新。");
         for (var dir = file.Directory; dir != null && dir.FullName.Length >= folder.Length - 1; dir = dir.Parent)
@@ -118,15 +118,19 @@ internal sealed class ProviderReview
         cmd.Transaction = tx;
         cmd.Parameters.AddWithValue("$id", chat.Id.ToString());
         cmd.CommandText = "SELECT model_provider,rollout_path,archived FROM threads WHERE id=$id";
-        string primary;
+        string? primary = null;
         using (var row = cmd.ExecuteReader())
         {
-            if (!row.Read() || row.GetBoolean(2) != chat.Archived) throw new IOException("索引状态已变化。");
-            primary = row.GetString(0);
-            string path = HistoryStore.CleanDirectory(row.GetString(1));
-            if (!file.FullName.Equals(path, StringComparison.OrdinalIgnoreCase) &&
-                !(file.FullName.Equals(path + ".zst", StringComparison.OrdinalIgnoreCase) && !File.Exists(path)))
-                throw new IOException("正文与主索引的路径不一致。");
+            if (row.Read() != chat.Indexed) throw new IOException("索引状态已变化。");
+            if (chat.Indexed)
+            {
+                if (row.GetBoolean(2) != chat.Archived) throw new IOException("归档状态已变化。");
+                primary = row.GetString(0);
+                string path = HistoryStore.CleanDirectory(row.GetString(1));
+                if (!file.FullName.Equals(path, StringComparison.OrdinalIgnoreCase) &&
+                    !(file.FullName.Equals(path + ".zst", StringComparison.OrdinalIgnoreCase) && !File.Exists(path)))
+                    throw new IOException("正文与主索引的路径不一致。");
+            }
         }
         string? Cache(int i)
         {
@@ -142,7 +146,7 @@ internal sealed class ProviderReview
         return new(file.Length, file.LastWriteTimeUtc.Ticks, ReadFile(chat, stream), primary, Cache(0), Cache(1));
     }
 
-    private bool Matches(Snapshot s) => s.Header == Provider && s.Index == Provider &&
+    private bool Matches(Snapshot s) => s.Header == Provider && (s.Index == null || s.Index == Provider) &&
         (s.Desktop == null || s.Desktop == Provider) && (s.Dev == null || s.Dev == Provider);
 
     public static async Task<ProviderReview> Prepare(string root, List<Chat> selection)
@@ -156,7 +160,7 @@ internal sealed class ProviderReview
             try
             {
                 var s = review.Inspect(chat, db);
-                string detail = $"正文 {s.Header} · 索引 {s.Index}" +
+                string detail = $"正文 {s.Header} · " + (s.Index == null ? "未索引" : $"索引 {s.Index}") +
                     (s.Desktop == null ? "" : $" · 目录 {s.Desktop}") + (s.Dev == null ? "" : $" · 开发版 {s.Dev}");
                 if (review.Matches(s)) unchanged.Add(new(chat.Title, "一致，跳过 · " + detail, false));
                 else
@@ -164,7 +168,7 @@ internal sealed class ProviderReview
                     review.Targets.Add(chat);
                     review.snapshots.Add(chat.Id, s);
                     string status = !config.Names.Contains(s.Header) ? "正文提供商未见配置 · " :
-                        s.Header != s.Index || s.Desktop != null && s.Desktop != s.Header ||
+                        s.Index != null && s.Header != s.Index || s.Desktop != null && s.Desktop != s.Header ||
                         s.Dev != null && s.Dev != s.Header ? "记录不一致 · " : "";
                     review.Entries.Add(new(chat.Title, $"{status}{detail} → {review.Provider}\n{chat.Folder} · {chat.Id}", false));
                 }
@@ -203,7 +207,7 @@ internal sealed class ProviderReview
             cmd.Transaction = tx;
             cmd.Parameters.AddWithValue("$id", chat.Id.ToString());
             cmd.Parameters.AddWithValue("$provider", Provider);
-            if (before.Index != Provider)
+            if (before.Index != null && before.Index != Provider)
             {
                 cmd.CommandText = "UPDATE threads SET model_provider=$provider WHERE id=$id";
                 if (cmd.ExecuteNonQuery() != 1) throw new IOException("主索引更新失败。");

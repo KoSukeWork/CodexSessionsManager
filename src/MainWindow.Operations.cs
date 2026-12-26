@@ -156,10 +156,11 @@ public partial class MainWindow
     private async void ReviewClick(object sender, RoutedEventArgs args)
     {
         bool cleanup = sender == CleanupButton;
-        bool provider = sender == CheckProvider;
+        bool quick = sender == QuickProvider;
+        bool provider = quick || sender == CheckProvider;
         if (!provider && (cleanup ? !inIndexOnly : Archived.IsChecked != true)) return;
         if (!indexAvailable || refreshing || operationStop != null || preparingDelete || DeleteOverlay.IsVisible) return;
-        var chosen = Targets();
+        var chosen = quick ? inventory.Chats.Where(c => c.File != null).ToList() : Targets();
         var selection = cleanup ? chosen.Where(c => c.CanCleanIndex).ToList() : chosen;
         if (selection.Count == 0) return;
         preparingDelete = true;
@@ -167,6 +168,8 @@ public partial class MainWindow
         AcceptDelete.IsChecked = false;
         ReviewIcon.Visibility = provider ? Visibility.Collapsed : Visibility.Visible;
         ConfirmDelete.SetResourceReference(BackgroundProperty, provider ? "Accent" : "DangerFill");
+        if (provider) ConfirmDelete.SetResourceReference(ForegroundProperty, "OnAccent");
+        else ConfirmDelete.Foreground = System.Windows.Media.Brushes.White;
         AcceptDelete.Content = provider ? "我已核对目标，了解续聊时可能发送历史内容" : "我已核对清单，了解删除无法撤销";
         AcceptDelete.Visibility = ConfirmDelete.Visibility = DeleteWarning.Visibility = Visibility.Collapsed;
         DeleteHeading.Text = cleanup ? "正在核对本地记录…" : "正在核对归档会话…";
@@ -187,11 +190,13 @@ public partial class MainWindow
                 providerReview = prepared;
                 int changes = prepared.Targets.Count;
                 DeleteList.ItemsSource = prepared.Entries;
-                DeleteHeading.Text = "提供商检查";
+                DeleteHeading.Text = quick ? "修复全部会话的供应商" : "提供商检查";
                 DeleteSummary.Text = $"默认提供商 {prepared.Provider}  ·  待切换 {changes} 条  ·  一致 {selection.Count - changes - prepared.Blocked} 条  ·  无法核对 {prepared.Blocked} 条";
                 if (changes == 0) return;
-                DeleteWarning.Text = "提供商不同仍可能正常续聊。请先关闭目标会话。切换会原地更新本地记录，保留 ID，不切换账号。之后续聊时，历史内容可能发送给目标提供商。";
-                ConfirmDelete.Content = $"切换 {changes} 条";
+                DeleteWarning.Text = quick
+                    ? $"将全部待修复项切换到 {prepared.Provider}，包括仍可用的其他供应商。请先关闭目标会话。之后续聊时，历史内容可能发送给该供应商。"
+                    : "提供商不同仍可能正常续聊。请先关闭目标会话。切换会原地更新本地记录，保留 ID，不切换账号。之后续聊时，历史内容可能发送给目标提供商。";
+                ConfirmDelete.Content = quick ? $"确认修复 {changes} 条" : $"切换 {changes} 条";
             }
             else if (cleanup)
             {
@@ -217,7 +222,8 @@ public partial class MainWindow
                 ConfirmDelete.Content = $"永久删除 {prepared.Targets.Count} 条";
             }
             DeleteList.ScrollIntoView(DeleteList.Items[0]);
-            AcceptDelete.Visibility = ConfirmDelete.Visibility = DeleteWarning.Visibility = Visibility.Visible;
+            if (!quick) AcceptDelete.Visibility = Visibility.Visible;
+            ConfirmDelete.Visibility = DeleteWarning.Visibility = Visibility.Visible;
         }
         catch (Exception ex)
         {
@@ -235,7 +241,7 @@ public partial class MainWindow
         cleanupReview = null;
         AcceptDelete.IsChecked = false;
         Workspace.IsEnabled = true;
-        (providerReview != null ? CheckProvider : inIndexOnly ? CleanupButton : DeleteButton).Focus();
+        (OnHome ? QuickProvider : providerReview != null ? CheckProvider : inIndexOnly ? CleanupButton : DeleteButton).Focus();
         providerReview = null;
     }
 
@@ -243,7 +249,8 @@ public partial class MainWindow
 
     private async void ConfirmDeleteClick(object sender, RoutedEventArgs args)
     {
-        if (!DeleteOverlay.IsVisible || AcceptDelete.IsChecked != true) return;
+        if (!DeleteOverlay.IsVisible || !ConfirmDelete.IsVisible) return;
+        if (OnHome ? providerReview == null : AcceptDelete.IsChecked != true) return;
         var clean = cleanupReview;
         var confirmed = deleteReview;
         var migration = providerReview;
@@ -285,6 +292,7 @@ public partial class MainWindow
         if (targets.Count == 0 || !indexAvailable || operationStop != null || refreshing || preparingDelete || DeleteOverlay.IsVisible) return;
         using var stop = new CancellationTokenSource();
         operationStop = stop;
+        UpdateHome();
         SidebarPanel.IsEnabled = Actions.IsEnabled = BatchPanel.IsEnabled = OpenInCodex.IsEnabled = MarkPreview.IsEnabled = MarkIndex.IsEnabled = false;
         StopBatch.IsEnabled = true;
         OperationNotice.Visibility = StopBatch.Visibility = OperationProgress.Visibility = Visibility.Visible;
@@ -319,7 +327,7 @@ public partial class MainWindow
                 OperationErrors.Text = string.Join("\n", result.Errors.Select(e => $"{names[e.Key]}  —  {e.Value}"));
                 OperationErrors.Visibility = Visibility.Visible;
             }
-            if (Multi)
+            if (Multi && !OnHome)
             {
                 foreach (var row in Rows)
                     if (completed.Contains(row.Chat.Id)) row.IsMarked = false;
@@ -336,6 +344,7 @@ public partial class MainWindow
         finally
         {
             operationStop = null;
+            UpdateHome();
             SidebarPanel.IsEnabled = BatchPanel.IsEnabled = OpenInCodex.IsEnabled = MarkPreview.IsEnabled = MarkIndex.IsEnabled = true;
             StopBatch.Visibility = OperationProgress.Visibility = Visibility.Collapsed;
             DismissNotice.Visibility = Visibility.Visible;
