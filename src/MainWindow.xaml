@@ -486,6 +486,8 @@
                   Background="{DynamicResource Sidebar}" Padding="19,12" Visibility="Collapsed">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="CheckProvider" Click="ReviewClick" Content="检查提供商" Padding="10,8" FontSize="13" Margin="6,0,0,0"
+                            ToolTip="对照 Codex 默认提供商，检查正文、主索引和桌面缓存。确认后可原地切换。"/>
                     <Button x:Name="RestoreIndex" Click="RepairClick" Content="恢复索引" Padding="12,8" Margin="8,0,0,0"
                             Foreground="{DynamicResource OnAccent}" Background="{DynamicResource Accent}" BorderThickness="0"
                             FontSize="13" FontWeight="SemiBold" ToolTip="补回 Codex 本地索引，保留原归档状态"/>
@@ -493,10 +495,10 @@
                             ToolTip="直接归档到 Codex，关联子任务也可能一同归档"/>
                     <Button x:Name="UnarchiveButton" Click="UnarchiveClick" Content="取消归档" Padding="12,8" FontSize="13" Margin="8,0,0,0"
                             ToolTip="移回 Codex 会话列表，关联子任务也可能一起恢复"/>
-                    <Button x:Name="DeleteButton" Click="DeleteClick" Content="永久删除" Padding="12,8" FontSize="13" Margin="8,0,0,0"
+                    <Button x:Name="DeleteButton" Click="ReviewClick" Content="永久删除" Padding="12,8" FontSize="13" Margin="8,0,0,0"
                             Foreground="{DynamicResource Danger}" Background="{DynamicResource DangerTint}" Visibility="Collapsed"
                             ToolTip="查看将永久删除的归档会话和关联子任务，需要再次确认"/>
-                    <Button x:Name="CleanupButton" Click="DeleteClick" Content="清理索引" Padding="12,8" FontSize="13" Margin="8,0,0,0"
+                    <Button x:Name="CleanupButton" Click="ReviewClick" Content="清理索引" Padding="12,8" FontSize="13" Margin="8,0,0,0"
                             Foreground="{DynamicResource Danger}" Background="{DynamicResource DangerTint}" Visibility="Collapsed"
                             ToolTip="仅清理本机旧版索引和目录缓存，不创建备份，操作前需确认"/>
                 </StackPanel>
@@ -720,7 +722,7 @@
           <DockPanel>
             <StackPanel DockPanel.Dock="Top">
                 <DockPanel>
-                    <TextBlock Style="{StaticResource Icon}" Text="&#xE74D;" Margin="0,0,10,0" FontSize="19"
+                    <TextBlock x:Name="ReviewIcon" Style="{StaticResource Icon}" Text="&#xE74D;" Margin="0,0,10,0" FontSize="19"
                                Foreground="{DynamicResource Danger}"/>
                     <TextBlock x:Name="DeleteHeading" Text="永久删除归档会话？" FontSize="19" FontWeight="SemiBold"/>
                 </DockPanel>

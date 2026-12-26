@@ -32,6 +32,7 @@ public partial class MainWindow
     private CancellationTokenSource? operationStop;
     private DeleteReview? deleteReview;
     private IndexCleanupReview? cleanupReview;
+    private ProviderReview? providerReview;
     private bool preparingDelete;
     private bool closeAfterOperation;
     private bool indexAvailable;
@@ -133,6 +134,8 @@ public partial class MainWindow
         SetAction(ArchiveButton, HistoryAction.Archive, "归档");
         SetAction(UnarchiveButton, HistoryAction.Unarchive, "取消归档");
         SetAction(DeleteButton, HistoryAction.Delete, "永久删除");
+        CheckProvider.Visibility = count > 0 && chosen.All(c => c.Indexed && c.File != null)
+            ? Visibility.Visible : Visibility.Collapsed;
         int cleanable = inIndexOnly ? chosen.Count(c => c.CanCleanIndex) : 0;
         CleanupButton.Visibility = cleanable > 0 ? Visibility.Visible : Visibility.Collapsed;
         CleanupButton.Content = Multi ? $"清理索引 {cleanable}" : "清理索引";
@@ -150,10 +153,11 @@ public partial class MainWindow
     private async void ArchiveClick(object sender, RoutedEventArgs args) => await Perform(HistoryAction.Archive, "归档");
     private async void UnarchiveClick(object sender, RoutedEventArgs args) => await Perform(HistoryAction.Unarchive, "取消归档");
 
-    private async void DeleteClick(object sender, RoutedEventArgs args)
+    private async void ReviewClick(object sender, RoutedEventArgs args)
     {
         bool cleanup = sender == CleanupButton;
-        if (cleanup ? !inIndexOnly : Archived.IsChecked != true) return;
+        bool provider = sender == CheckProvider;
+        if (!provider && (cleanup ? !inIndexOnly : Archived.IsChecked != true)) return;
         if (!indexAvailable || refreshing || operationStop != null || preparingDelete || DeleteOverlay.IsVisible) return;
         var chosen = Targets();
         var selection = cleanup ? chosen.Where(c => c.CanCleanIndex).ToList() : chosen;
@@ -161,14 +165,35 @@ public partial class MainWindow
         preparingDelete = true;
         Workspace.IsEnabled = false;
         AcceptDelete.IsChecked = false;
+        ReviewIcon.Visibility = provider ? Visibility.Collapsed : Visibility.Visible;
+        ConfirmDelete.SetResourceReference(BackgroundProperty, provider ? "Accent" : "DangerFill");
+        AcceptDelete.Content = provider ? "我已核对目标，了解续聊时可能发送历史内容" : "我已核对清单，了解删除无法撤销";
         AcceptDelete.Visibility = ConfirmDelete.Visibility = DeleteWarning.Visibility = Visibility.Collapsed;
         DeleteHeading.Text = cleanup ? "正在核对本地记录…" : "正在核对归档会话…";
         DeleteSummary.Text = cleanup ? "检查正文文件、主索引和缓存来源" : "检查主索引、归档文件和关联子任务";
+        if (provider)
+        {
+            DeleteHeading.Text = "正在检查提供商…";
+            DeleteSummary.Text = "读取 Codex 默认配置，核对正文、主索引和桌面缓存";
+        }
         DeleteOverlay.Visibility = Visibility.Visible;
         CancelDelete.Focus();
         try
         {
-            if (cleanup)
+            if (provider)
+            {
+                var prepared = await Task.Run(() => ProviderReview.Prepare(root, selection));
+                if (!IsLoaded || !DeleteOverlay.IsVisible) return;
+                providerReview = prepared;
+                int changes = prepared.Targets.Count;
+                DeleteList.ItemsSource = prepared.Entries;
+                DeleteHeading.Text = "提供商检查";
+                DeleteSummary.Text = $"默认提供商 {prepared.Provider}  ·  待切换 {changes} 条  ·  一致 {selection.Count - changes - prepared.Blocked} 条  ·  无法核对 {prepared.Blocked} 条";
+                if (changes == 0) return;
+                DeleteWarning.Text = "提供商不同仍可能正常续聊。请先关闭目标会话。切换会原地更新本地记录，保留 ID，不切换账号。之后续聊时，历史内容可能发送给目标提供商。";
+                ConfirmDelete.Content = $"切换 {changes} 条";
+            }
+            else if (cleanup)
             {
                 var prepared = await Task.Run(() => IndexCleanupReview.Prepare(root, selection));
                 if (!IsLoaded || !DeleteOverlay.IsVisible) return;
@@ -196,7 +221,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            DeleteHeading.Text = cleanup ? "无法核对清理范围" : "无法核对删除范围";
+            DeleteHeading.Text = provider ? "无法检查提供商" : cleanup ? "无法核对清理范围" : "无法核对删除范围";
             DeleteSummary.Text = ex.Message + "\n未更改任何记录。";
         }
         finally { preparingDelete = false; }
@@ -210,7 +235,8 @@ public partial class MainWindow
         cleanupReview = null;
         AcceptDelete.IsChecked = false;
         Workspace.IsEnabled = true;
-        (inIndexOnly ? CleanupButton : DeleteButton).Focus();
+        (providerReview != null ? CheckProvider : inIndexOnly ? CleanupButton : DeleteButton).Focus();
+        providerReview = null;
     }
 
     private void CancelDeleteClick(object sender, RoutedEventArgs args) => CloseDeleteReview();
@@ -220,8 +246,10 @@ public partial class MainWindow
         if (!DeleteOverlay.IsVisible || AcceptDelete.IsChecked != true) return;
         var clean = cleanupReview;
         var confirmed = deleteReview;
+        var migration = providerReview;
         CloseDeleteReview();
-        if (clean != null && inIndexOnly) await RunBatch("清理索引", clean.Targets,
+        if (migration != null) await RunBatch("切换提供商", migration.Targets, migration.Run);
+        else if (clean != null && inIndexOnly) await RunBatch("清理索引", clean.Targets,
             (progress, stop) => Task.FromResult(clean.Run(progress, stop)));
         else if (confirmed != null) await Perform(HistoryAction.Delete, "永久删除", confirmed);
     }

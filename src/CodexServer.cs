@@ -77,6 +77,21 @@ internal sealed class CodexServer : IAsyncDisposable
         await WriteAsync(new { method = "initialized", @params = new { } });
     }
 
+    public static async Task<(string Default, HashSet<string> Names)> ProvidersAsync(string home)
+    {
+        await using var server = new CodexServer(home);
+        await server.InitializeAsync();
+        var config = (await server.RequestAsync("config/read", new { })).GetProperty("config");
+        var field = config.GetProperty("model_provider");
+        string provider = field.GetString() ?? "openai";
+        if (string.IsNullOrWhiteSpace(provider) || provider.Any(char.IsControl))
+            throw new InvalidDataException("无法确定默认提供商。");
+        var names = new HashSet<string>(StringComparer.Ordinal) { "openai", provider };
+        if (config.TryGetProperty("model_providers", out var providers) && providers.ValueKind == JsonValueKind.Object)
+            foreach (var item in providers.EnumerateObject()) names.Add(item.Name);
+        return (provider, names);
+    }
+
     public async Task RunAsync(Guid id, HistoryAction action)
     {
         // A metadata read lets Codex repair its own index without opening a conversation or starting a turn.

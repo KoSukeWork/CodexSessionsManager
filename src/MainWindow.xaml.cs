@@ -192,7 +192,9 @@ public partial class MainWindow : Window
         WelcomeHint.Text = only ? "点标题查看来源，多选可清理本地旧索引和缓存" : "在这里阅读原文，或在 Codex 中打开";
         Hint.Text = only ? "搜标题、项目、来源、摘要或 ID" : "搜项目、标题、目录、提供方或 ID";
         // Short numbers in a multiword project name should not match random parts of a session UUID.
-        bool Matches(Chat c, string word) => c.Matches(word) || (words.Length == 1 || word.Length >= 4)
+        bool Matches(Chat c, string word) => word.StartsWith("provider:", StringComparison.OrdinalIgnoreCase)
+            ? c.Provider.Equals(word[9..], StringComparison.OrdinalIgnoreCase)
+            : c.Matches(word) || (words.Length == 1 || word.Length >= 4)
             && c.Id.ToString().Contains(word, StringComparison.OrdinalIgnoreCase);
         var matches = inventory.Chats.Where(c => c.Section == section
             && words.All(word => Matches(c, word))).ToList();
