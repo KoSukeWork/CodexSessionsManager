@@ -24,6 +24,12 @@ public partial class MainWindow : Window
     private string summary = "";
     private readonly string root;
     private readonly string preferencePath;
+    private readonly DesktopMonitor desktop;
+    private readonly DispatcherTimer desktopTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private bool checkingDesktop;
+    private bool repairPending;
+    private DesktopState desktopState;
+    private bool restartNeeded;
     private Appearance appearance;
     private bool? dark;
     private readonly DispatcherTimer resetStatus = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -37,6 +43,7 @@ public partial class MainWindow : Window
     {
         this.root = root;
         this.preferencePath = preferencePath;
+        desktop = new(root, preferencePath);
         appearance = Themes.Load(preferencePath);
         InitializeComponent();
         UpdateAppearance();
@@ -48,6 +55,7 @@ public partial class MainWindow : Window
         };
         selected.IsChecked = true;
         Closing += WaitForOperationOnClose;
+        desktopTimer.Tick += async (_, _) => await CheckDesktop();
         SystemEvents.UserPreferenceChanged += SystemSettingChanged;
         resetStatus.Tick += (_, _) => { resetStatus.Stop(); Status.Text = summary; };
         Closed += (_, _) =>
@@ -55,6 +63,7 @@ public partial class MainWindow : Window
             SystemEvents.UserPreferenceChanged -= SystemSettingChanged;
             currentRead?.Cancel();
             resetStatus.Stop();
+            desktopTimer.Stop();
         };
     }
 
@@ -107,10 +116,53 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
-        await RefreshHistory();
+        desktopTimer.Start();
+        await Task.WhenAll(CheckDesktop(), RefreshHistory());
+    }
+
+    private async Task CheckDesktop(bool repaired = false)
+    {
+        repairPending |= repaired;
+        if (checkingDesktop) return;
+        checkingDesktop = true;
+        try
+        {
+            do
+            {
+                bool record = repairPending;
+                repairPending = false;
+                var state = await Task.Run(() =>
+                {
+                    if (record) desktop.RecordRepair();
+                    return desktop.Check();
+                });
+                desktopState = state;
+                DesktopStatus.Text = state switch
+                {
+                    DesktopState.Running => "桌面版运行中",
+                    DesktopState.Stopped => "桌面版未运行",
+                    DesktopState.RestartRequired => "桌面版待重启",
+                    _ => "桌面版状态未知"
+                };
+                RestartText.Text = state == DesktopState.Unknown
+                    ? "无法确认桌面版状态。如仍无法续聊，请完全退出并重新打开 Codex。"
+                    : "修复后桌面版仍在运行。请完全退出 Codex（包括托盘），再重新打开。";
+                restartNeeded = state == DesktopState.RestartRequired ||
+                    state == DesktopState.Unknown && desktop.HasRepair;
+                UpdateRestartNotice();
+            } while (repairPending);
+        }
+        finally { checkingDesktop = false; }
     }
 
     private bool OnHome => RepairPage.Visibility == Visibility.Visible;
+
+    private void UpdateRestartNotice()
+    {
+        RestartBanner.Visibility = restartNeeded && !OnHome ? Visibility.Visible : Visibility.Collapsed;
+        HomeRestart.Visibility = restartNeeded ? Visibility.Visible : Visibility.Collapsed;
+        RepairNote.Visibility = restartNeeded ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     private void Navigate(object sender, RoutedEventArgs args)
     {
@@ -120,6 +172,7 @@ public partial class MainWindow : Window
         ResizeForPage(home);
         RepairPage.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
         AdvancedPage.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
+        UpdateRestartNotice();
         if (home) AdvancedButton.Focus();
         else Query.Focus();
     }
@@ -143,7 +196,7 @@ public partial class MainWindow : Window
     {
         var all = inventory.Chats.Where(c => c.Section == ChatSection.Unindexed).ToList();
         await RunBatch("恢复索引", all, (progress, stop) =>
-            HistoryOperations.RunAsync(root, all, HistoryAction.Index, progress, stop));
+            HistoryOperations.RunAsync(root, all, HistoryAction.Index, progress, stop), checkRestart: true);
     }
 
     private async void RefreshClick(object sender, RoutedEventArgs args) => await RefreshHistory();

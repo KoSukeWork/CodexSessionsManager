@@ -246,6 +246,9 @@
     </Window.Resources>
     <Grid Background="{DynamicResource Canvas}">
       <DockPanel x:Name="Workspace">
+          <Border x:Name="RestartBanner" DockPanel.Dock="Top" Visibility="Collapsed" Background="{DynamicResource UserCard}" Padding="16,9">
+            <TextBlock x:Name="RestartText" Foreground="{DynamicResource Warning}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          </Border>
           <Border x:Name="OperationNotice" DockPanel.Dock="Top" Background="{DynamicResource UserCard}" Padding="20,12"
                   Visibility="Collapsed" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
             <StackPanel>
@@ -276,7 +279,10 @@
               </Button>
               <StackPanel>
                 <TextBlock Text="Codex 会话修复" FontSize="22" FontWeight="SemiBold"/>
-                <TextBlock x:Name="RepairSummary" FontSize="13" Margin="0,4,0,0" Foreground="{DynamicResource Muted}" Text="正在读取本地会话…"/>
+                <WrapPanel Margin="0,4,0,0">
+                  <TextBlock x:Name="RepairSummary" FontSize="13" Foreground="{DynamicResource Muted}" Text="正在读取本地会话…"/>
+                  <TextBlock x:Name="DesktopStatus" FontSize="13" Margin="10,0,0,0" Foreground="{DynamicResource Label}"/>
+                </WrapPanel>
               </StackPanel>
             </DockPanel>
             <Border Background="{DynamicResource UserCard}" BorderBrush="{DynamicResource Selected}" BorderThickness="1"
@@ -306,7 +312,11 @@
               </StackPanel>
             </DockPanel>
             <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="2,9,2,0">
-              <TextBlock x:Name="RepairNote" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"/>
+              <Grid>
+                <TextBlock x:Name="RepairNote" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"/>
+                <TextBlock x:Name="HomeRestart" Visibility="Collapsed" Text="{Binding Text, ElementName=RestartText}"
+                           FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Warning}" FontWeight="SemiBold"/>
+              </Grid>
             </Border>
           </StackPanel>
         </ScrollViewer>

@@ -197,6 +197,8 @@ public partial class MainWindow
                 DeleteWarning.Text = quick
                     ? $"将全部待修复项切换到 {prepared.Provider}，包括仍可用的其他供应商。请先关闭目标会话。之后续聊时，历史内容可能发送给该供应商。"
                     : "提供商不同仍可能正常续聊。请先关闭目标会话。切换会原地更新本地记录，保留 ID，不切换账号。之后续聊时，历史内容可能发送给目标提供商。";
+                if (desktopState is DesktopState.Running or DesktopState.RestartRequired)
+                    DeleteWarning.Text += "\n检测到桌面版正在运行，修复后请重启 Codex。";
                 ConfirmDelete.Content = quick ? $"确认修复 {changes} 条" : $"切换 {changes} 条";
             }
             else if (cleanup)
@@ -257,7 +259,7 @@ public partial class MainWindow
         var confirmed = deleteReview;
         var migration = providerReview;
         CloseDeleteReview();
-        if (migration != null) await RunBatch("切换提供商", migration.Targets, migration.Run);
+        if (migration != null) await RunBatch("切换提供商", migration.Targets, migration.Run, checkRestart: true);
         else if (clean != null && inIndexOnly) await RunBatch("清理索引", clean.Targets,
             (progress, stop) => Task.FromResult(clean.Run(progress, stop)));
         else if (confirmed != null) await Perform(HistoryAction.Delete, "永久删除", confirmed);
@@ -285,11 +287,11 @@ public partial class MainWindow
         if (action == HistoryAction.Delete && (review == null || Archived.IsChecked != true)) return Task.CompletedTask;
         var targets = review?.Targets ?? Targets().Where(c => HistoryOperations.AppliesTo(c, action)).ToList();
         return RunBatch(label, targets, (progress, stop) =>
-            HistoryOperations.RunAsync(root, targets, action, progress, stop, review), review != null);
+            HistoryOperations.RunAsync(root, targets, action, progress, stop, review), review != null, action == HistoryAction.Index);
     }
 
     private async Task RunBatch(string label, IReadOnlyList<Chat> targets,
-        Func<IProgress<int>, CancellationToken, Task<OperationResult>> run, bool reportCache = false)
+        Func<IProgress<int>, CancellationToken, Task<OperationResult>> run, bool reportCache = false, bool checkRestart = false)
     {
         if (targets.Count == 0 || !indexAvailable || operationStop != null || refreshing || preparingDelete || DeleteOverlay.IsVisible) return;
         using var stop = new CancellationTokenSource();
@@ -312,6 +314,7 @@ public partial class MainWindow
         try
         {
             var result = await Task.Run(() => run(progress, stop.Token));
+            if (checkRestart && result.Succeeded > 0) await CheckDesktop(repaired: true);
             var parts = new List<string> { $"{label}成功 {result.Succeeded} 条" };
             if (result.Errors.Count > 0) parts.Add($"失败 {result.Errors.Count} 条");
             if (result.Skipped > 0) parts.Add($"未处理 {result.Skipped} 条");
@@ -323,6 +326,8 @@ public partial class MainWindow
                 if (cached > 0) parts.Add($"{cached} 条仍有旧索引或缓存，见「仅索引」");
             }
             OperationStatus.Text = string.Join("  ·  ", parts);
+            if (OnHome && restartNeeded && checkRestart && result.Succeeded > 0)
+                OperationStatus.Text += desktopState == DesktopState.RestartRequired ? "  ·  请重启桌面版" : "  ·  请确认桌面版已重启";
             if (result.Errors.Count > 0)
             {
                 var names = targets.ToDictionary(c => c.Id, c => c.Title);
