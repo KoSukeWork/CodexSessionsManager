@@ -126,14 +126,14 @@ public partial class MainWindow : Window
 
     private void UpdateHome()
     {
-        int total = inventory.Chats.Count(c => c.File != null);
+        int indexed = inventory.Chats.Count(ProviderReview.Eligible);
         int missing = inventory.Chats.Count(c => c.Section == ChatSection.Unindexed);
         bool ready = !refreshing && indexAvailable && operationStop == null;
-        QuickProvider.IsEnabled = ready && total > 0;
+        QuickProvider.IsEnabled = ready && indexed > 0;
         QuickIndex.IsEnabled = ready && missing > 0;
         AdvancedButton.IsEnabled = operationStop == null;
         RepairSummary.Text = refreshing ? "正在读取本地会话…" : !indexAvailable ? "暂时无法核实索引，请按 F5 重试" :
-            $"全部 {total} 条本地会话  ·  包含归档和子任务";
+            $"共 {indexed + missing} 条本地会话  ·  已索引 {indexed} 条";
         MissingHeading.Text = refreshing || !indexAvailable ? "未索引会话" : $"未索引会话 · {missing} 条";
         RepairNote.Text = inventory.Notice.Length > 0 ? inventory.Notice :
             "按 F5 刷新。仅索引记录不参与修复。如需选择部分会话，请进入高级选项。";

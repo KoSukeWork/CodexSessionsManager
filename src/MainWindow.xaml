@@ -287,7 +287,7 @@
                     <TextBlock Style="{StaticResource Icon}" Text="&#xE8AB;" Foreground="{DynamicResource Accent}" FontSize="21" HorizontalAlignment="Center"/>
                   </Border>
                   <TextBlock Text="会话供应商" FontSize="19" FontWeight="SemiBold" Margin="0,18,0,8"/>
-                  <TextBlock Text="检查全部会话，将不一致的供应商切换为 Codex 当前默认值。确认后生效。" MinHeight="52" Margin="0,0,0,4"
+                  <TextBlock Text="仅检查已索引会话，含归档和子任务。确认后切换到当前默认供应商。" MinHeight="52" Margin="0,0,0,4"
                              TextWrapping="Wrap" LineHeight="22" Foreground="{DynamicResource Muted}"/>
                   <Button x:Name="QuickProvider" Click="ReviewClick" Content="一键修复供应商" IsEnabled="False"
                           Padding="12,11" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" BorderThickness="0" FontWeight="SemiBold"/>

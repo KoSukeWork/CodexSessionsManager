@@ -134,7 +134,7 @@ public partial class MainWindow
         SetAction(ArchiveButton, HistoryAction.Archive, "归档");
         SetAction(UnarchiveButton, HistoryAction.Unarchive, "取消归档");
         SetAction(DeleteButton, HistoryAction.Delete, "永久删除");
-        CheckProvider.Visibility = count > 0 && chosen.All(c => c.Indexed && c.File != null)
+        CheckProvider.Visibility = count > 0 && chosen.All(ProviderReview.Eligible)
             ? Visibility.Visible : Visibility.Collapsed;
         int cleanable = inIndexOnly ? chosen.Count(c => c.CanCleanIndex) : 0;
         CleanupButton.Visibility = cleanable > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -160,7 +160,7 @@ public partial class MainWindow
         bool provider = quick || sender == CheckProvider;
         if (!provider && (cleanup ? !inIndexOnly : Archived.IsChecked != true)) return;
         if (!indexAvailable || refreshing || operationStop != null || preparingDelete || DeleteOverlay.IsVisible) return;
-        var chosen = quick ? inventory.Chats.Where(c => c.File != null).ToList() : Targets();
+        var chosen = quick ? inventory.Chats.Where(ProviderReview.Eligible).ToList() : Targets();
         var selection = cleanup ? chosen.Where(c => c.CanCleanIndex).ToList() : chosen;
         if (selection.Count == 0) return;
         preparingDelete = true;
@@ -190,7 +190,7 @@ public partial class MainWindow
                 providerReview = prepared;
                 int changes = prepared.Targets.Count;
                 DeleteList.ItemsSource = prepared.Entries;
-                DeleteHeading.Text = quick ? "修复全部会话的供应商" : "提供商检查";
+                DeleteHeading.Text = quick ? "修复已索引会话的供应商" : "提供商检查";
                 DeleteSummary.Text = $"默认提供商 {prepared.Provider}  ·  待切换 {changes} 条  ·  一致 {selection.Count - changes - prepared.Blocked} 条  ·  无法核对 {prepared.Blocked} 条";
                 if (changes == 0) return;
                 DeleteWarning.Text = quick
